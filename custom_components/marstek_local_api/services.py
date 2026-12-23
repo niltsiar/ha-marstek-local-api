@@ -17,10 +17,12 @@ from .const import (
     DOMAIN,
     MAX_SCHEDULE_SLOTS,
     MODE_MANUAL,
+    MODE_PASSIVE,
     SERVICE_CLEAR_MANUAL_SCHEDULES,
     SERVICE_REQUEST_SYNC,
     SERVICE_SET_MANUAL_SCHEDULE,
     SERVICE_SET_MANUAL_SCHEDULES,
+    SERVICE_SET_PASSIVE_MODE,
     WEEKDAY_MAP,
 )
 from .coordinator import MarstekDataUpdateCoordinator, MarstekMultiDeviceCoordinator
@@ -78,6 +80,14 @@ SERVICE_SET_MANUAL_SCHEDULES_SCHEMA = vol.Schema(
 SERVICE_CLEAR_MANUAL_SCHEDULES_SCHEMA = vol.Schema(
     {
         vol.Required("device_id"): cv.string,
+    }
+)
+
+SERVICE_SET_PASSIVE_MODE_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): cv.string,
+        vol.Required("power"): vol.All(vol.Coerce(int), vol.Range(min=-10000, max=10000)),
+        vol.Required("duration"): vol.All(vol.Coerce(int), vol.Range(min=1, max=86400)),
     }
 )
 
@@ -469,10 +479,71 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         schema=SERVICE_CLEAR_MANUAL_SCHEDULES_SCHEMA,
     )
 
+    async def _async_set_passive_mode(call: ServiceCall) -> None:
+        """Set passive mode with specified power and duration."""
+        device_id = call.data["device_id"]
+        power = call.data["power"]
+        duration = call.data["duration"]
+
+        device_coordinator, aggregate_coordinator, device_identifier = _resolve_device_context(
+            hass,
+            device_id,
+        )
+        target_label = device_identifier or device_id
+
+        # An active Drive controller would replace this setpoint at its next refresh
+        if device_coordinator.drive_controller is not None:
+            device_coordinator.drive_controller.stop()
+
+        # Build passive mode config
+        config = {
+            "mode": MODE_PASSIVE,
+            "passive_cfg": {
+                "power": power,
+                "cd_time": duration,
+            },
+        }
+
+        # Set mode via API
+        try:
+            success = await device_coordinator.api.set_es_mode(config)
+            if success:
+                _LOGGER.info(
+                    "Successfully set passive mode: power=%dW, duration=%ds for %s",
+                    power,
+                    duration,
+                    target_label,
+                )
+                _apply_local_mode_state(
+                    device_coordinator,
+                    aggregate_coordinator,
+                    device_identifier,
+                    MODE_PASSIVE,
+                    {"passive_cfg": config["passive_cfg"]},
+                )
+                hass.async_create_task(
+                    _refresh_after_write(device_coordinator, aggregate_coordinator)
+                )
+            else:
+                raise HomeAssistantError(
+                    f"Device rejected passive mode configuration (power={power}W, duration={duration}s)"
+                )
+        except Exception as err:
+            _LOGGER.error("Error setting passive mode: %s", err)
+            raise HomeAssistantError(f"Failed to set passive mode: {err}") from err
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_PASSIVE_MODE,
+        _async_set_passive_mode,
+        schema=SERVICE_SET_PASSIVE_MODE_SCHEMA,
+    )
+
     _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_REQUEST_SYNC)
     _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_SET_MANUAL_SCHEDULE)
     _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_SET_MANUAL_SCHEDULES)
     _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_CLEAR_MANUAL_SCHEDULES)
+    _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_SET_PASSIVE_MODE)
 
 
 async def async_unload_services(hass: HomeAssistant) -> None:
@@ -492,6 +563,10 @@ async def async_unload_services(hass: HomeAssistant) -> None:
     if hass.services.has_service(DOMAIN, SERVICE_CLEAR_MANUAL_SCHEDULES):
         hass.services.async_remove(DOMAIN, SERVICE_CLEAR_MANUAL_SCHEDULES)
         _LOGGER.debug("Unregistered service %s.%s", DOMAIN, SERVICE_CLEAR_MANUAL_SCHEDULES)
+
+    if hass.services.has_service(DOMAIN, SERVICE_SET_PASSIVE_MODE):
+        hass.services.async_remove(DOMAIN, SERVICE_SET_PASSIVE_MODE)
+        _LOGGER.debug("Unregistered service %s.%s", DOMAIN, SERVICE_SET_PASSIVE_MODE)
 
 
 async def _async_refresh_entry(entry_id: str, payload: dict) -> None:

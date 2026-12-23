@@ -157,14 +157,14 @@ async def test_other_option_stops_drive(hass, config_entry, mock_api):
 
 
 @pytest.mark.asyncio
-async def test_polled_passive_is_treated_as_drive(hass, config_entry, mock_api):
-    """A battery found in Passive is driven at the current setpoint (0 W)."""
+async def test_polled_passive_sends_nothing(hass, config_entry, mock_api):
+    """A battery found in Passive keeps its command until Drive is selected."""
     _fake_battery(mock_api, "Passive")
     await _setup_entry(hass, config_entry, mock_api)
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert hass.states.get(_SELECT).state == "Drive"
-    assert _drive_calls(mock_api) == [0]
+    assert _drive_calls(mock_api) == []
 
     await _select(hass, "Auto")
 

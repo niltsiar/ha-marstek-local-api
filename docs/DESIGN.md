@@ -440,7 +440,8 @@ of the send in progress), one refresh timer (`loop.call_later`).
 | `MarstekCommandSuperseded` | ignored: a newer setpoint is being sent |
 | Refresh timer | if active and nothing pending, send the exact setpoint |
 | New `ES.GetMode` poll, active, mode ≠ Passive, nothing pending | send now (Passive re-imposed) |
-| New poll, inactive, mode changes to Passive | active with the current setpoint (no reset), send now |
+| New poll, inactive, mode = Passive | nothing: the battery keeps the command it has |
+| `set_passive_mode` service | `stop()`, then one low-priority Passive command |
 | `stop()` (other option, mode button, unload) | inactive, timer cancelled, send task cancelled |
 
 - **Sends** use `api.set_es_mode(config, priority=True)` in an entry
@@ -453,9 +454,8 @@ of the send in progress), one refresh timer (`loop.call_later`).
 - **Poll detection.** The controller listens to the entity coordinator (the
   system coordinator in multi-device entries) and reacts only when
   `category_last_updated["mode"]` changes, so cache-only updates (including
-  its own) are ignored. Passive activates Drive only on a *transition*: after
-  `stop()` the cache still says Passive until the next mode lands, and that
-  must not restart Drive.
+  its own) are ignored. Only the select starts Drive: a polled Passive mode
+  can come from `set_passive_mode` or from an expired countdown.
 - **Cache update** writes `coordinator.data` and calls
   `async_update_listeners()` rather than `async_set_updated_data()`, which
   would reschedule polling on every setpoint change.

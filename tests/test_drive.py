@@ -373,7 +373,7 @@ class TestSendingRules:
 
 
 # ===========================================================================
-# Polling: mode kept up, Passive treated as Drive
+# Polling: mode kept up in Drive, Passive left alone otherwise
 # ===========================================================================
 
 class TestPolling:
@@ -385,8 +385,8 @@ class TestPolling:
         await _settle()
 
         coord.async_add_listener.assert_called_once_with(controller._handle_coordinator_update)
-        assert controller.active
-        coord.api.set_es_mode.assert_awaited_once_with(_drive_config(0), priority=True)
+        assert not controller.active
+        coord.api.set_es_mode.assert_not_called()
 
         controller.async_shutdown()
         coord.async_add_listener.return_value.assert_called_once()
@@ -438,18 +438,18 @@ class TestPolling:
 
         coord.api.set_es_mode.assert_not_called()
 
-    async def test_polled_passive_activates_drive_with_current_setpoint(self):
+    async def test_polled_passive_does_not_activate_drive(self):
         controller, coord = _make_controller()
         controller.set_setpoint(300)
+        _poll(coord, "Manual", 1.0)
+        controller._handle_coordinator_update()
 
-        _poll(coord, "Passive", 1.0)
+        _poll(coord, "Passive", 2.0)
         controller._handle_coordinator_update()
         await _settle()
 
-        assert controller.active
-        assert controller.setpoint == 300
-        coord.api.set_es_mode.assert_awaited_once_with(_drive_config(300), priority=True)
-        controller.stop()
+        assert not controller.active
+        coord.api.set_es_mode.assert_not_called()
 
     async def test_passive_still_polled_after_stop_does_not_reactivate(self):
         controller, coord = _make_controller()

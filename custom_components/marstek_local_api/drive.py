@@ -53,8 +53,8 @@ class MarstekDriveController:
       accepted command (or after a rejected one);
     - at once when polling reads any mode other than Passive while active.
 
-    A polled transition to Passive while inactive activates Drive with the
-    current setpoint. ``device_coordinator`` owns the battery's API and data;
+    A battery polled in Passive while Drive is inactive is left alone.
+    ``device_coordinator`` owns the battery's API and data;
     ``listen_coordinator`` is the coordinator whose updates carry new polls
     (the system coordinator in multi-device entries).
     """
@@ -84,7 +84,6 @@ class MarstekDriveController:
         self._send_task: asyncio.Task | None = None
         self._refresh_handle: asyncio.TimerHandle | None = None
         self._last_poll_at: float | None = None
-        self._last_polled_mode: str | None = None
         self._listeners: list[Callable[[], None]] = []
         self._unsub_coordinator: Callable[[], None] | None = None
 
@@ -214,18 +213,13 @@ class MarstekDriveController:
         self._last_poll_at = polled_at
 
         mode = (data.get("mode") or {}).get("mode")
-        previous, self._last_polled_mode = self._last_polled_mode, mode
 
-        if self.active:
-            if mode != MODE_PASSIVE and self._pending_power is None:
-                _LOGGER.warning(
-                    "%s reports %s while in Drive mode: re-applying Passive at %d W",
-                    self.device_mac, mode, self.setpoint,
-                )
-                self._send_now()
-        elif mode == MODE_PASSIVE and previous != MODE_PASSIVE:
-            _LOGGER.info("%s reports Passive: treating it as Drive at %d W", self.device_mac, self.setpoint)
-            self._activate()
+        if self.active and mode != MODE_PASSIVE and self._pending_power is None:
+            _LOGGER.warning(
+                "%s reports %s while in Drive mode: re-applying Passive at %d W",
+                self.device_mac, mode, self.setpoint,
+            )
+            self._send_now()
 
     def _update_cached_mode(self, config: dict) -> None:
         """Show Passive in the caches without resetting the polling timers."""
