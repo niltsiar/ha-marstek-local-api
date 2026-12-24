@@ -9,6 +9,8 @@ Home Assistant integration that talks directly to Marstek Venus A/C/D/E batterie
 
 This is a fork of [Flodesirat/ha-marstek-local-api](https://github.com/Flodesirat/ha-marstek-local-api). It follows that project and can replace it: same domain, same entities, same config entries. You can use it, but there is no support yet, and Issues are off.
 
+The version number is that of the original project plus `.postN`.
+
 What is different:
 
 | Area | In this fork |
