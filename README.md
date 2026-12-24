@@ -16,7 +16,7 @@ What is different:
 | Area | In this fork |
 | --- | --- |
 | Drive mode | Starts only when you select it, or with the new `set_drive_power` action. A battery that is in Passive for another reason is left alone. |
-| Leaving Drive | The next mode stays. The battery finishes the 300 s countdown of the last Drive command also after a mode change, and then drops to Passive at 0 W. The integration now ends that countdown first, so a change from Drive to another mode takes about 5 seconds longer. |
+| Leaving Drive | The next mode stays. The battery finishes the 300 s countdown of the last Drive command also after a mode change, and then drops to Passive at 0 W. The integration now ends that countdown first, so a change from Drive to another mode takes 10 to 20 seconds longer. |
 | Restart of Home Assistant, or reload of the integration | Only Drive starts again (at 0 W). Any other mode stays as the battery has it, and nothing is sent. |
 | Operating mode select | Shows *unknown* when the battery is in Passive and Drive is not active. |
 | `set_passive_mode` | Still available. A later version of this fork will remove it: use `set_drive_power` for new automations. |
@@ -159,7 +159,7 @@ How the setpoint is sent (`ES.SetMode` Passive, on the high-priority queue that 
 
 To enter Drive at a power in one step, use the [`set_drive_power`](#drive-power) action.
 
-Leaving Drive takes about 5 seconds: the integration first replaces the 300 s countdown with a short one at 0 W and lets it run out. Without this, the battery drops to Passive at 0 W when the old countdown ends, whatever mode it is in. If the battery does not confirm this step, the mode change fails with an error. A Drive command that comes later also cancels a mode change that still waits, and the mode change then fails with an error.
+Leaving Drive takes 10 to 20 seconds: the integration first replaces the 300 s countdown with a short one at 0 W, lets it run out, and sends at most one command every 5 seconds. The battery stops with the first command. Without this, the battery drops to Passive at 0 W when the old countdown ends, whatever mode it is in. If the battery does not confirm this step, the mode change fails with an error. A Drive command that comes later also cancels a mode change that still waits, and the mode change then fails with an error.
 
 Setpoint resets: entering Drive from the select, and a restart of Home Assistant or a reload of the integration in Drive, reset the setpoint to **0 W**; Drive then waits for new setpoints. The `set_passive_mode` service ends Drive on that battery and sends one Passive command with its own power and duration.
 
