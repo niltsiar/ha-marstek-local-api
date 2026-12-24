@@ -29,6 +29,9 @@ from .const import (
     UPDATE_INTERVAL_SLOW_SECS,
     METHOD_BATTERY_STATUS,
     METHOD_ES_STATUS,
+    EM_POWER_FIELDS,
+    MAX_PLAUSIBLE_CAPACITY,
+    MAX_PLAUSIBLE_GRID_POWER,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,6 +73,7 @@ class MarstekMultiDeviceCoordinator(DataUpdateCoordinator):
         cfg = config or CoordinatorConfig()
         self.devices = devices
         self.device_coordinators: dict[str, MarstekDataUpdateCoordinator] = {}
+        self._reported_counters: set[tuple[str, str]] = set()  # (mac, field) seen with a value
         self.update_count = 1
         self._config_entry = config_entry
         self._coord_config = cfg
@@ -243,22 +247,10 @@ class MarstekMultiDeviceCoordinator(DataUpdateCoordinator):
             aggregates["combined_state"] = "partly_discharging"
 
         # Energy aggregates
-        aggregates["total_pv_energy"] = sum(
-            d.get("es", {}).get("total_pv_energy", 0) or 0
-            for d in all_device_data
-        )
-        aggregates["total_grid_import"] = sum(
-            d.get("es", {}).get("total_grid_input_energy", 0) or 0
-            for d in all_device_data
-        )
-        aggregates["total_grid_export"] = sum(
-            d.get("es", {}).get("total_grid_output_energy", 0) or 0
-            for d in all_device_data
-        )
-        aggregates["total_load_energy"] = sum(
-            d.get("es", {}).get("total_load_energy", 0) or 0
-            for d in all_device_data
-        )
+        aggregates["total_pv_energy"] = self._total_energy("total_pv_energy")
+        aggregates["total_grid_import"] = self._total_energy("total_grid_input_energy")
+        aggregates["total_grid_export"] = self._total_energy("total_grid_output_energy")
+        aggregates["total_load_energy"] = self._total_energy("total_load_energy")
         aggregates["total_solar_power"] = sum(
             (d.get("pv") or {}).get("pv_power", 0) or 0
             for d in all_device_data
@@ -273,6 +265,25 @@ class MarstekMultiDeviceCoordinator(DataUpdateCoordinator):
         )
 
         return aggregates
+
+    def _total_energy(self, field: str) -> float | None:
+        """Add up a lifetime counter, or None while the counter of a battery is missing.
+
+        Without one battery the total drops, and the statistics count the way
+        back up as new energy. A counter that a battery never reported is left out.
+        """
+        total = 0
+        for mac, coordinator in self.device_coordinators.items():
+            es_status = (coordinator.data or {}).get("es")
+            if not es_status:
+                return None
+            value = es_status.get(field)
+            if value is not None:
+                self._reported_counters.add((mac, field))
+                total += value
+            elif (mac, field) in self._reported_counters:
+                return None
+        return total
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Update data from all devices."""
@@ -441,6 +452,16 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
                     self._device_mac or "single-device",
                 )
 
+    def _is_corrupted(self, status: dict[str, Any], fields: tuple[str, ...], limit: float) -> bool:
+        """Return whether a field is beyond ``limit``; the caller then keeps the last good reply."""
+        for field in fields:
+            if abs(status.get(field) or 0) > limit:
+                _LOGGER.warning(
+                    "Ignoring a corrupted reply of %s: %s = %s", self._device_mac or self.name, field, status[field]
+                )
+                return True
+        return False
+
     def _get_seconds_since_last_message(self) -> int | None:
         """Get seconds since last successful message (Design Doc §556-576)."""
         if self.last_message_timestamp is None:
@@ -607,7 +628,7 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
             try:
                 await asyncio.sleep(_command_delay())  # Delay between API calls
                 em_status = await self.api.get_em_status(**_command_kwargs())
-                if em_status:
+                if em_status and not self._is_corrupted(em_status, EM_POWER_FIELDS, MAX_PLAUSIBLE_GRID_POWER):
                     data["em"] = em_status
                     self.category_last_updated["em"] = time.time()
                     had_success = True
@@ -677,9 +698,12 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
                         battery_status["bat_current"] = self.compatibility.scale_value(
                             battery_status["bat_current"], "bat_current"
                         )
-                    data["battery"] = battery_status
-                    self.category_last_updated["battery"] = time.time()
-                    had_success = True
+                    if not self._is_corrupted(
+                        battery_status, ("bat_capacity", "rated_capacity"), MAX_PLAUSIBLE_CAPACITY
+                    ):
+                        data["battery"] = battery_status
+                        self.category_last_updated["battery"] = time.time()
+                        had_success = True
 
             # Medium priority (continued) - ES.GetMode
             if run_medium and self.poll_mode:

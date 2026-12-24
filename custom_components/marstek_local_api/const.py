@@ -101,6 +101,11 @@ DRIVE_POWER_LIMITS: Final = {
 }
 DRIVE_DEFAULT_POWER_LIMITS: Final = (2500, 2500)
 
+# Some firmware now and then answers with a value like 536,908,868 Wh or 4,294,967,295,383 W
+MAX_PLAUSIBLE_CAPACITY: Final = 100_000  # Wh, of one battery with its expansion packs
+MAX_PLAUSIBLE_GRID_POWER: Final = 1_000_000  # W
+EM_POWER_FIELDS: Final = ("a_power", "b_power", "c_power", "total_power")
+
 # Battery states
 BATTERY_STATE_IDLE: Final = "idle"
 BATTERY_STATE_CHARGING: Final = "charging"

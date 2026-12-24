@@ -324,6 +324,18 @@ class TestSendCommand:
         result = await client.send_command("Bat.GetStatus", {"id": 0})
         assert result == {"soc": 75}
 
+    async def test_own_broadcast_request_is_not_the_answer(self):
+        client = _make_client(host=None, command_timeout=2, command_min_interval=0.0)
+        transport = _inject_connected(client)
+
+        async def echo_then_answer(data):
+            await client._handle_message(data, ("192.168.1.50", 30000))
+            response = {"id": json.loads(data)["id"], "result": {"soc": 75}}
+            await client._handle_message(json.dumps(response).encode(), ("192.168.1.100", 30000))
+
+        transport.sendto = MagicMock(side_effect=lambda data, dest: asyncio.create_task(echo_then_answer(data)))
+        assert await client.send_command("Bat.GetStatus", {"id": 0}) == {"soc": 75}
+
     async def test_successful_command_records_stats(self):
         client = self._setup_with_result({"soc": 75})
         await client.send_command("Bat.GetStatus", {"id": 0})
