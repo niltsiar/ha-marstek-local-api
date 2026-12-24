@@ -46,15 +46,30 @@ What was tested on real hardware: two Venus E 3.0 with firmware 151, in one conf
 
 ## 2. Install the Integration
 
-### Via HACS
+### Via the Marketplace or HACS
+Home Assistant 2026.11 and later have the Marketplace built in; earlier versions use HACS.
+
+If the original integration is installed, follow [Replace the original](#replace-the-original) instead.
+
 1. Click this button:
 
 [![Open this repository in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=niltsiar&repository=ha-marstek-local-api&category=integration)
 
 Or:
-1. Open **HACS → Integrations → Custom repositories**.
-2. Add `https://github.com/niltsiar/ha-marstek-local-api` as an *Integration*. Remove the original repository from HACS first if you installed it from there; your config entries stay.
+1. Open the custom repositories of the Marketplace or of HACS.
+2. Add `https://github.com/niltsiar/ha-marstek-local-api` as an *Integration*.
 3. Install **Marstek Local API** and restart Home Assistant.
+
+### Replace the original
+The Marketplace refuses this fork while the original is installed, and refuses to uninstall the original while your batteries are set up. Do not delete your batteries from Home Assistant. Do this instead:
+
+1. Make a backup of Home Assistant.
+2. Move the folder `custom_components/marstek_local_api` out of `custom_components`.
+3. Restart Home Assistant. The Marketplace no longer lists the original as installed. Your batteries and their entity names stay, but do not work yet.
+4. Add this repository and install it, as above.
+5. Restart Home Assistant again.
+
+These steps were tested with Home Assistant 2026.12.2, not with HACS.
 
 ### Manual copy
 1. Drop `custom_components/marstek_local_api` into your Home Assistant `custom_components` folder.
