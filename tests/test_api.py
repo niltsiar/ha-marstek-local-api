@@ -78,6 +78,7 @@ def _clean_globals():
         _api_mod._shared_protocols,
         _api_mod._transport_refcounts,
         _api_mod._clients_by_port,
+        _api_mod._port_locks,
     ):
         d.clear()
 
@@ -571,6 +572,68 @@ class TestConnectDisconnect:
     async def test_disconnect_when_not_connected_is_noop(self):
         client = _make_client()
         await client.disconnect()  # Must not raise
+
+
+class TestConcurrentClientsShareOneSocket:
+    """Two single-battery entries use one port. A second socket would swallow replies."""
+
+    PORT = 39990
+
+    @pytest.fixture
+    def opened(self):
+        """The transports that were opened, in order. Opening one takes a loop turn."""
+        opened = []
+
+        async def slow_endpoint(factory, **kwargs):
+            await asyncio.sleep(0)
+            opened.append(_make_mock_transport())
+            return opened[-1], factory()
+
+        with patch.object(asyncio.get_event_loop(), "create_datagram_endpoint", side_effect=slow_endpoint):
+            yield opened
+
+    def _assert_one_live_socket(self, opened, *clients):
+        *closed, live = opened
+        assert all(t.close.called for t in closed)
+        assert not live.close.called
+        assert _api_mod._shared_transports[self.PORT] is live
+        assert all(c.transport is live for c in clients)
+        assert _api_mod._clients_by_port[self.PORT] == list(clients)
+        assert _api_mod._transport_refcounts[self.PORT] == len(clients)
+
+    async def test_two_connects_at_once(self, opened):
+        c1, c2 = _make_client(port=self.PORT), _make_client(port=self.PORT)
+        await asyncio.gather(c1.connect(), c2.connect())
+        assert len(opened) == 1
+        self._assert_one_live_socket(opened, c1, c2)
+
+    async def test_one_client_connecting_twice_counts_once(self, opened):
+        client = _make_client(port=self.PORT)
+        await asyncio.gather(client.connect(), client.connect())
+        self._assert_one_live_socket(opened, client)
+
+    async def test_two_reconnects_at_once_replace_the_socket_once(self, opened):
+        c1, c2 = _make_client(port=self.PORT), _make_client(port=self.PORT)
+        await c1.connect()
+        await c2.connect()
+        await asyncio.gather(c1.reconnect(), c2.reconnect())
+        assert len(opened) == 2
+        self._assert_one_live_socket(opened, c1, c2)
+
+    async def test_connect_during_a_reconnect(self, opened):
+        c1, c2 = _make_client(port=self.PORT), _make_client(port=self.PORT)
+        await c1.connect()
+        await asyncio.gather(c1.reconnect(), c2.connect())
+        self._assert_one_live_socket(opened, c1, c2)
+
+    async def test_disconnect_during_a_reconnect_leaves_no_socket(self, opened):
+        client = _make_client(port=self.PORT)
+        await client.connect()
+        await asyncio.gather(client.reconnect(), client.disconnect())
+        assert all(t.close.called for t in opened)
+        assert client._connected is False
+        assert self.PORT not in _api_mod._shared_transports
+        assert self.PORT not in _api_mod._clients_by_port
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import defaultdict, deque
 import json
 import logging
 import random
@@ -46,6 +46,9 @@ _shared_transports = {}
 _shared_protocols = {}
 _transport_refcounts = {}
 _clients_by_port = {}  # Map port -> list of clients
+# Opening a socket awaits, so each change of the shared socket of a port holds its lock:
+# a second socket on the port would take the replies of some devices away from the clients.
+_port_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 class MarstekUDPClient:
@@ -96,6 +99,11 @@ class MarstekUDPClient:
 
     async def connect(self) -> None:
         """Connect to the UDP socket."""
+        async with _port_locks[self.port]:
+            await self._connect_locked()
+
+    async def _connect_locked(self) -> None:
+        """Connect while the caller holds the lock of the port."""
         if self._connected and self.transport:
             _LOGGER.debug("Already connected on port %s", self.port)
             return
@@ -170,6 +178,14 @@ class MarstekUDPClient:
             await self.connect()
             return
 
+        dead_transport = self.transport
+        async with _port_locks[self.port]:
+            # Another client replaced the socket, or this one disconnected, during the wait
+            if self.transport is dead_transport:
+                await self._replace_socket_locked()
+
+    async def _replace_socket_locked(self) -> None:
+        """Replace the shared socket while the caller holds the lock of the port."""
         port = self.port
         _LOGGER.warning("Recreating shared UDP socket on port %s", port)
 
@@ -198,6 +214,11 @@ class MarstekUDPClient:
 
     async def disconnect(self) -> None:
         """Disconnect from the UDP socket."""
+        async with _port_locks[self.port]:
+            self._disconnect_locked()
+
+    def _disconnect_locked(self) -> None:
+        """Disconnect while the caller holds the lock of the port."""
         if not self._connected:
             return
 
