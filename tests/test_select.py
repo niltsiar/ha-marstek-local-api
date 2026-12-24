@@ -266,10 +266,14 @@ class TestRestore:
 # Drive option
 # ===========================================================================
 
+async def _run(send):
+    await send()
+
+
 def _with_drive(entity, coord, active=False):
     drive = MagicMock()
     drive.active = active
-    drive.async_release = AsyncMock()
+    drive.async_set_mode = AsyncMock(side_effect=_run)
     drive.add_listener = MagicMock(return_value="unsub")
     coord.drive_controller = drive
     return drive
@@ -301,16 +305,16 @@ class TestDrive:
             await entity.async_select_option("Drive")
 
     @pytest.mark.parametrize("option", list(EXPECTED_CONFIGS))
-    async def test_other_option_releases_the_battery_first(self, option):
+    async def test_other_option_goes_through_the_controller(self, option):
         entity, coord = _make_single()
         drive = _with_drive(entity, coord, active=True)
-        order = []
-        drive.async_release.side_effect = lambda: order.append("release")
-        coord.api.set_es_mode = AsyncMock(side_effect=lambda config: order.append("send") or True)
+        drive.async_set_mode.side_effect = None
 
         await entity.async_select_option(option)
+        coord.api.set_es_mode.assert_not_called()
 
-        assert order == ["release", "send"]
+        await drive.async_set_mode.await_args.args[0]()
+        coord.api.set_es_mode.assert_awaited_once_with(EXPECTED_CONFIGS[option])
 
     async def test_follows_controller_updates(self):
         entity, coord = _make_single()

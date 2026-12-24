@@ -452,15 +452,14 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
                     self._device_mac or "single-device",
                 )
 
-    def _is_corrupted(self, status: dict[str, Any], fields: tuple[str, ...], limit: float) -> bool:
-        """Return whether a field is beyond ``limit``; the caller then keeps the last good reply."""
+    def _replace_corrupted(self, status: dict, last: dict | None, fields: tuple[str, ...], limit: float) -> None:
+        """Put the last good value in each field that is beyond ``limit``."""
         for field in fields:
             if abs(status.get(field) or 0) > limit:
                 _LOGGER.warning(
-                    "Ignoring a corrupted reply of %s: %s = %s", self._device_mac or self.name, field, status[field]
+                    "Ignoring a corrupted value of %s: %s = %s", self._device_mac or self.name, field, status[field]
                 )
-                return True
-        return False
+                status[field] = (last or {}).get(field)
 
     def _get_seconds_since_last_message(self) -> int | None:
         """Get seconds since last successful message (Design Doc §556-576)."""
@@ -628,7 +627,8 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
             try:
                 await asyncio.sleep(_command_delay())  # Delay between API calls
                 em_status = await self.api.get_em_status(**_command_kwargs())
-                if em_status and not self._is_corrupted(em_status, EM_POWER_FIELDS, MAX_PLAUSIBLE_GRID_POWER):
+                if em_status:
+                    self._replace_corrupted(em_status, data.get("em"), EM_POWER_FIELDS, MAX_PLAUSIBLE_GRID_POWER)
                     data["em"] = em_status
                     self.category_last_updated["em"] = time.time()
                     had_success = True
@@ -698,12 +698,12 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
                         battery_status["bat_current"] = self.compatibility.scale_value(
                             battery_status["bat_current"], "bat_current"
                         )
-                    if not self._is_corrupted(
-                        battery_status, ("bat_capacity", "rated_capacity"), MAX_PLAUSIBLE_CAPACITY
-                    ):
-                        data["battery"] = battery_status
-                        self.category_last_updated["battery"] = time.time()
-                        had_success = True
+                    self._replace_corrupted(
+                        battery_status, data.get("battery"), ("bat_capacity", "rated_capacity"), MAX_PLAUSIBLE_CAPACITY
+                    )
+                    data["battery"] = battery_status
+                    self.category_last_updated["battery"] = time.time()
+                    had_success = True
 
             # Medium priority (continued) - ES.GetMode
             if run_medium and self.poll_mode:

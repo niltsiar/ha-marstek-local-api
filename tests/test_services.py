@@ -687,7 +687,9 @@ class TestSetPassiveModeHandler:
         handler, registry = await self._setup(coord)
         with patch.object(_services_mod.dr, "async_get", create=True, return_value=registry):
             await handler(_make_call({"device_id": "dev1", "power": -500, "duration": 3600}))
-        coord.api.set_es_mode.assert_awaited_once()
+        coord.api.set_es_mode.assert_awaited_once_with(
+            {"mode": "Passive", "passive_cfg": {"power": -500, "cd_time": 3600}}
+        )
         coord.async_set_updated_data.assert_called_once()
 
     async def test_stops_drive_before_sending(self):

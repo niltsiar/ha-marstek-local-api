@@ -399,58 +399,152 @@ class _Battery:
             self.mode, self.power, self.ends = "Passive", 0, None
 
 
-class TestRelease:
+AUTO = {"mode": "Auto"}
+
+
+class TestLeaveDrive:
     async def _drive_at(self, power):
         controller, coord = _make_controller()
         battery = _Battery()
         coord.api.set_es_mode = AsyncMock(side_effect=battery.set_es_mode)
         await controller.async_drive_at(power)
+        coord.api.set_es_mode.reset_mock()
         return controller, coord, battery
+
+    def _blocked_auto(self, coord):
+        """A mode sender that waits for its turn until ``gate`` opens."""
+        gate = asyncio.Event()
+
+        async def send():
+            await gate.wait()
+            await coord.api.set_es_mode(AUTO)
+
+        return send, gate
 
     async def test_next_mode_outlives_the_countdown(self):
         controller, _, battery = await self._drive_at(800)
 
         with patch.object(_drive_mod.asyncio, "sleep", battery.sleep):
-            await controller.async_release()
-        await battery.set_es_mode({"mode": "Auto"})
+            await controller.async_set_mode(lambda: battery.set_es_mode(AUTO))
         await battery.sleep(600)
 
         assert not controller.active
         assert battery.mode == "Auto"
-
-    async def test_nothing_is_sent_without_a_countdown(self):
-        controller, coord = _make_controller()
-        await controller.async_release()
-        coord.api.set_es_mode.assert_not_called()
 
     async def test_countdown_still_runs_after_a_plain_stop(self):
         controller, _, battery = await self._drive_at(800)
         controller.stop()
 
         with patch.object(_drive_mod.asyncio, "sleep", battery.sleep):
-            await controller.async_release()
+            await controller.async_set_mode(lambda: battery.set_es_mode(AUTO))
+        await battery.sleep(600)
 
-        assert (battery.mode, battery.power, battery.ends) == ("Passive", 0, None)
+        assert battery.mode == "Auto"
 
-    @pytest.mark.parametrize("failure", [{"return_value": False}, {"side_effect": Exception("timeout")}])
-    async def test_failed_release_does_not_block_the_next_mode(self, failure):
+    async def test_only_the_mode_is_sent_without_a_countdown(self):
+        controller, coord = _make_controller()
+        await controller.async_set_mode(lambda: coord.api.set_es_mode(AUTO))
+        coord.api.set_es_mode.assert_awaited_once_with(AUTO)
+
+    @pytest.mark.parametrize("failure", [False, Exception("timeout")])
+    async def test_release_is_retried(self, failure):
+        controller, coord, battery = await self._drive_at(800)
+        coord.api.set_es_mode = AsyncMock(side_effect=[failure, True, True])
+
+        with patch.object(_drive_mod.asyncio, "sleep", AsyncMock()):
+            await controller.async_set_mode(lambda: coord.api.set_es_mode(AUTO))
+
+        powers = [call.args[0].get("passive_cfg") for call in coord.api.set_es_mode.await_args_list]
+        assert powers == [{"power": 0, "cd_time": 3}, {"power": 0, "cd_time": 3}, None]
+
+    async def test_mode_is_not_sent_when_the_countdown_goes_on(self):
         controller, coord, _ = await self._drive_at(800)
-        coord.api.set_es_mode = AsyncMock(**failure)
+        coord.api.set_es_mode = AsyncMock(return_value=False)
+        send = AsyncMock()
 
-        await controller.async_release()  # Returns without the wait
+        with patch.object(_drive_mod.asyncio, "sleep", AsyncMock()):
+            with pytest.raises(HomeAssistantError, match="did not leave Drive"):
+                await controller.async_set_mode(send)
 
-        assert controller._countdown_ends > asyncio.get_running_loop().time() + 290
+        send.assert_not_called()
 
-    async def test_drive_started_meanwhile_wins(self):
-        controller, _, _ = await self._drive_at(800)
+    async def test_failed_mode_raises_its_error(self):
+        controller, _ = _make_controller()
+        with pytest.raises(HomeAssistantError, match="device rejected"):
+            await controller.async_set_mode(AsyncMock(side_effect=HomeAssistantError("device rejected")))
 
-        async def restart(_seconds):
+    @pytest.mark.parametrize("command", ["start", "async_drive_at"])
+    async def test_later_drive_command_cancels_a_waiting_mode(self, command):
+        controller, coord = _make_controller()
+        send, gate = self._blocked_auto(coord)
+        change = asyncio.ensure_future(controller.async_set_mode(send))
+        await _settle()
+
+        if command == "start":
             controller.start()
+        else:
+            await controller.async_drive_at(500)
+        with pytest.raises(HomeAssistantError, match="newer command"):
+            await change
+        gate.set()
+        await _settle()
 
-        with patch.object(_drive_mod.asyncio, "sleep", restart):
-            with pytest.raises(HomeAssistantError, match="started again"):
-                await controller.async_release()
+        assert all(call.args[0] != AUTO for call in coord.api.set_es_mode.await_args_list)
         controller.stop()
+
+    async def test_set_passive_mode_cancels_a_release(self):
+        controller, coord, _ = await self._drive_at(800)
+        send = AsyncMock()
+        change = asyncio.ensure_future(controller.async_set_mode(send))
+        await _settle()
+
+        controller.stop()  # What set_passive_mode does before it sends
+
+        with pytest.raises(HomeAssistantError, match="newer command"):
+            await change
+        send.assert_not_called()
+
+    async def test_cancelled_caller_does_not_leave_the_battery_at_zero(self):
+        controller, coord, battery = await self._drive_at(800)
+        send, gate = self._blocked_auto(coord)
+        with patch.object(_drive_mod, "DRIVE_RELEASE_WAIT", 0):
+            change = asyncio.ensure_future(controller.async_set_mode(send))
+            await _settle()
+            change.cancel()
+            await _settle()
+            gate.set()
+            await _settle()
+        assert battery.mode == "Auto"
+
+    async def test_without_drive_a_cancelled_caller_sends_nothing_more(self):
+        controller, coord = _make_controller()
+        send, gate = self._blocked_auto(coord)
+        change = asyncio.ensure_future(controller.async_set_mode(send))
+        await _settle()
+        change.cancel()
+        await _settle()
+        gate.set()
+        await _settle()
+        coord.api.set_es_mode.assert_not_called()
+
+    async def test_without_drive_a_stop_leaves_the_mode_change_alone(self):
+        controller, coord = _make_controller()
+        send, gate = self._blocked_auto(coord)
+        change = asyncio.ensure_future(controller.async_set_mode(send))
+        await _settle()
+        controller.stop()
+        gate.set()
+        await change
+        coord.api.set_es_mode.assert_awaited_once_with(AUTO)
+
+    async def test_unload_cancels_a_mode_change(self):
+        controller, coord = _make_controller()
+        send, _ = self._blocked_auto(coord)
+        change = asyncio.ensure_future(controller.async_set_mode(send))
+        await _settle()
+        controller.async_shutdown()
+        with pytest.raises(HomeAssistantError, match="newer command"):
+            await change
 
 
 # ===========================================================================
@@ -522,6 +616,15 @@ class TestDriveAt:
         controller.stop()
         with pytest.raises(HomeAssistantError, match="was stopped"):
             await call
+
+    async def test_replaced_call_raises_also_when_the_battery_took_its_power(self):
+        controller, coord = _make_controller()
+        call, gate = await self._pending(controller, coord)
+        controller.set_setpoint(900)
+        gate.set()
+        with pytest.raises(HomeAssistantError, match="newer setpoint"):
+            await call
+        controller.stop()
 
     async def test_newer_setpoint_raises_in_the_replaced_call(self):
         controller, coord = _make_controller()
@@ -615,21 +718,6 @@ class TestPolling:
         controller.set_setpoint(300)
         _poll(coord, "Manual", 1.0)
         controller._handle_coordinator_update()
-
-        _poll(coord, "Passive", 2.0)
-        controller._handle_coordinator_update()
-        await _settle()
-
-        assert not controller.active
-        coord.api.set_es_mode.assert_not_called()
-
-    async def test_passive_still_polled_after_stop_does_not_reactivate(self):
-        controller, coord = _make_controller()
-        _poll(coord, "Passive", 1.0)
-        controller._handle_coordinator_update()
-        await _settle()
-        controller.stop()
-        coord.api.set_es_mode.reset_mock()
 
         _poll(coord, "Passive", 2.0)
         controller._handle_coordinator_update()

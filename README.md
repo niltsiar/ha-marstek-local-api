@@ -15,13 +15,15 @@ What is different:
 | --- | --- |
 | Drive mode | Starts only when you select it, or with the new `set_drive_power` action. A battery that is in Passive for another reason is left alone. |
 | Leaving Drive | The next mode stays. The battery finishes the 300 s countdown of the last Drive command also after a mode change, and then drops to Passive at 0 W. The integration now ends that countdown first, so a change from Drive to another mode takes about 5 seconds longer. |
-| Restart of Home Assistant | Only Drive starts again (at 0 W). Any other mode stays as the battery has it, and nothing is sent. |
+| Restart of Home Assistant, or reload of the integration | Only Drive starts again (at 0 W). Any other mode stays as the battery has it, and nothing is sent. |
 | Operating mode select | Shows *unknown* when the battery is in Passive and Drive is not active. |
 | `set_passive_mode` | Still available. A later version of this fork will remove it: use `set_drive_power` for new automations. |
-| Readings | A corrupted capacity (for example 536,908 kWh) or CT power is ignored, and the last good reading stays. |
+| Readings | A corrupted capacity (for example 536,908 kWh) or CT power is replaced by the last good value. |
 | Marstek System energy totals | Unknown while a battery does not report its counter. The total no longer drops and comes back, which the Energy dashboard counts as new energy. |
 | No fixed IP address (broadcast) | The integration no longer takes its own request for the answer of the battery. |
 | Home Assistant 2027.10 | Does not use the device registry attribute that this version removes. |
+
+If you come from version 1.3.3b4, b5 or b6 of the original and a battery is in Passive during the update, Drive can start once at 0 W, because those versions show each Passive battery as Drive. Select another mode to leave it.
 
 What was tested on real hardware: two Venus E 3.0 with firmware 151, in one config entry. The passive mode countdown was measured there. These parts come from raw data in the reports of other users and were **not tested on real hardware**:
 
@@ -155,9 +157,9 @@ How the setpoint is sent (`ES.SetMode` Passive, on the high-priority queue that 
 
 To enter Drive at a power in one step, use the [`set_drive_power`](#drive-power) action.
 
-Leaving Drive takes about 5 seconds: the integration first replaces the 300 s countdown with a short one at 0 W and lets it run out. Without this, the battery drops to Passive at 0 W when the old countdown ends, whatever mode it is in.
+Leaving Drive takes about 5 seconds: the integration first replaces the 300 s countdown with a short one at 0 W and lets it run out. Without this, the battery drops to Passive at 0 W when the old countdown ends, whatever mode it is in. If the battery does not confirm this step, the mode change fails with an error. A Drive command that comes later also cancels a mode change that still waits, and the mode change then fails with an error.
 
-Setpoint resets: entering Drive from the select and restarting Home Assistant in Drive both reset the setpoint to **0 W**; Drive then waits for new setpoints. The `set_passive_mode` service ends Drive on that battery and sends one Passive command with its own power and duration.
+Setpoint resets: entering Drive from the select, and a restart of Home Assistant or a reload of the integration in Drive, reset the setpoint to **0 W**; Drive then waits for new setpoints. The `set_passive_mode` service ends Drive on that battery and sends one Passive command with its own power and duration.
 
 **Power limits.** The number's range comes from the battery model, and can be changed per battery in *Settings → Devices & services → Marstek Local API → Configure → Drive mode power limits*. Model defaults (charge / discharge); only the Venus A values are confirmed, the others are **not verified against Marstek datasheets**:
 
@@ -311,6 +313,8 @@ The `marstek_local_api.set_drive_power` action puts a battery in [Drive](#drive-
 
 - it sends **one** command, without a step at 0 W, also when the battery is already in Drive;
 - it returns when the battery has accepted the power. It fails when the battery refuses it or does not answer within 60 seconds (Drive stays on and keeps trying), when a newer power replaces it, or when Drive is stopped;
+- after a restart of Home Assistant or a reload of the integration (new options, new firmware), Drive starts again at 0 W: send the power again;
+- the schedule services do not end Drive;
 - a power outside the limits of the battery is an error, and nothing is sent.
 
 | Parameter | Required | Type | Description |
@@ -328,6 +332,8 @@ data:
 ### Passive Mode Control
 
 > A later version of this fork will remove `set_passive_mode`. Use `set_drive_power` for new automations.
+
+> The countdown goes on after a change to another mode. When `duration` ends, the battery drops to Passive at 0 W, whatever mode it is in. Before you select another mode, send `power: 0` with `duration: 3` and wait 5 seconds.
 
 The `marstek_local_api.set_passive_mode` service enables **Passive mode** for direct power control. Passive mode allows you to charge or discharge the selected battery at a specific power level for a defined duration.
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 import logging
 
 from homeassistant.components.select import SelectEntity
@@ -182,9 +183,12 @@ class MarstekOperatingModeSelect(CoordinatorEntity, SelectEntity, RestoreEntity)
             self._drive.start()
             return
 
-        if self._drive is not None:
-            await self._drive.async_release()
+        if self._drive is None:
+            await self._async_send_mode(option)
+        else:
+            await self._drive.async_set_mode(partial(self._async_send_mode, option))
 
+    async def _async_send_mode(self, option: str) -> None:
         mode = OPTION_TO_MODE[option]
         config = build_mode_config(mode)
         last_error: str | None = None
