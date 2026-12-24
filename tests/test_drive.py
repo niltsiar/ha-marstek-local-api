@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -13,6 +13,7 @@ _api_mod = _load_integration_module("api")
 _drive_mod = _load_integration_module("drive")
 
 MarstekDriveController = _drive_mod.MarstekDriveController
+HomeAssistantError = _drive_mod.HomeAssistantError
 drive_power_limits = _drive_mod.drive_power_limits
 model_power_limits = _drive_mod.model_power_limits
 MarstekCommandSuperseded = _api_mod.MarstekCommandSuperseded
@@ -370,6 +371,177 @@ class TestSendingRules:
 
         assert controller.accepted_power is None
         assert controller._pending_power == 500
+
+
+# ===========================================================================
+# Leaving Drive for another mode
+# ===========================================================================
+
+class _Battery:
+    """A battery whose Passive countdown goes on after a mode change, as firmware does."""
+
+    def __init__(self):
+        self.mode = "Auto"
+        self.power = 0
+        self.now = 0.0
+        self.ends = None
+
+    async def set_es_mode(self, config, **kwargs):
+        self.mode = config["mode"]
+        if "passive_cfg" in config:
+            self.power = config["passive_cfg"]["power"]
+            self.ends = self.now + config["passive_cfg"]["cd_time"]
+        return True
+
+    async def sleep(self, seconds):
+        self.now += seconds
+        if self.ends is not None and self.now >= self.ends:
+            self.mode, self.power, self.ends = "Passive", 0, None
+
+
+class TestRelease:
+    async def _drive_at(self, power):
+        controller, coord = _make_controller()
+        battery = _Battery()
+        coord.api.set_es_mode = AsyncMock(side_effect=battery.set_es_mode)
+        await controller.async_drive_at(power)
+        return controller, coord, battery
+
+    async def test_next_mode_outlives_the_countdown(self):
+        controller, _, battery = await self._drive_at(800)
+
+        with patch.object(_drive_mod.asyncio, "sleep", battery.sleep):
+            await controller.async_release()
+        await battery.set_es_mode({"mode": "Auto"})
+        await battery.sleep(600)
+
+        assert not controller.active
+        assert battery.mode == "Auto"
+
+    async def test_nothing_is_sent_without_a_countdown(self):
+        controller, coord = _make_controller()
+        await controller.async_release()
+        coord.api.set_es_mode.assert_not_called()
+
+    async def test_countdown_still_runs_after_a_plain_stop(self):
+        controller, _, battery = await self._drive_at(800)
+        controller.stop()
+
+        with patch.object(_drive_mod.asyncio, "sleep", battery.sleep):
+            await controller.async_release()
+
+        assert (battery.mode, battery.power, battery.ends) == ("Passive", 0, None)
+
+    @pytest.mark.parametrize("failure", [{"return_value": False}, {"side_effect": Exception("timeout")}])
+    async def test_failed_release_does_not_block_the_next_mode(self, failure):
+        controller, coord, _ = await self._drive_at(800)
+        coord.api.set_es_mode = AsyncMock(**failure)
+
+        await controller.async_release()  # Returns without the wait
+
+        assert controller._countdown_ends > asyncio.get_running_loop().time() + 290
+
+    async def test_drive_started_meanwhile_wins(self):
+        controller, _, _ = await self._drive_at(800)
+
+        async def restart(_seconds):
+            controller.start()
+
+        with patch.object(_drive_mod.asyncio, "sleep", restart):
+            with pytest.raises(HomeAssistantError, match="started again"):
+                await controller.async_release()
+        controller.stop()
+
+
+# ===========================================================================
+# set_drive_power: one command, confirmed by the battery
+# ===========================================================================
+
+class TestDriveAt:
+    async def test_enters_drive_with_one_command(self):
+        controller, coord = _make_controller()
+
+        await controller.async_drive_at(-1250)
+
+        coord.api.set_es_mode.assert_awaited_once_with(_drive_config(-1250), priority=True)
+        assert controller.active
+        assert controller.accepted_power == -1250
+        controller.stop()
+
+    async def test_repeated_power_is_sent_and_confirmed_again(self):
+        controller, coord = _make_controller()
+        await controller.async_drive_at(500)
+        await controller.async_drive_at(500)
+        assert coord.api.set_es_mode.await_count == 2
+        controller.stop()
+
+    @pytest.mark.parametrize("power", [-1501, 1501])
+    async def test_out_of_range_changes_nothing(self, power):
+        controller, coord = _make_controller(model="Venus A")
+        with pytest.raises(HomeAssistantError, match="outside the Drive limits"):
+            await controller.async_drive_at(power)
+        assert not controller.active
+        coord.api.set_es_mode.assert_not_called()
+
+    async def test_rejected_raises_and_drive_tries_again(self):
+        controller, coord = _make_controller()
+        coord.api.set_es_mode = AsyncMock(return_value=False)
+        with pytest.raises(HomeAssistantError, match="did not accept"):
+            await controller.async_drive_at(500)
+        assert controller.active
+        assert 59 < _refresh_delay(controller) <= 60
+        controller.stop()
+
+    async def _pending(self, controller, coord):
+        """Start a call whose command the battery does not answer."""
+        gate = asyncio.Event()
+
+        async def set_es_mode(config, **kwargs):
+            await gate.wait()
+            return True
+
+        coord.api.set_es_mode = AsyncMock(side_effect=set_es_mode)
+        call = asyncio.ensure_future(controller.async_drive_at(500))
+        await _settle()
+        return call, gate
+
+    async def test_no_answer_raises_and_the_command_goes_on(self):
+        controller, coord = _make_controller()
+        with patch.object(_drive_mod, "DRIVE_CONFIRM_TIMEOUT", 0.01):
+            call, gate = await self._pending(controller, coord)
+            with pytest.raises(HomeAssistantError, match="did not answer"):
+                await call
+        gate.set()
+        await _settle()
+        assert controller.accepted_power == 500
+        controller.stop()
+
+    async def test_stop_meanwhile_raises(self):
+        controller, coord = _make_controller()
+        call, _ = await self._pending(controller, coord)
+        controller.stop()
+        with pytest.raises(HomeAssistantError, match="was stopped"):
+            await call
+
+    async def test_newer_setpoint_raises_in_the_replaced_call(self):
+        controller, coord = _make_controller()
+        gate = asyncio.Event()
+
+        async def set_es_mode(config, **kwargs):
+            if config["passive_cfg"]["power"] == 500:
+                await gate.wait()
+                raise MarstekCommandSuperseded("replaced")
+            return True
+
+        coord.api.set_es_mode = AsyncMock(side_effect=set_es_mode)
+        first = asyncio.ensure_future(controller.async_drive_at(500))
+        await _settle()
+        await controller.async_drive_at(900)
+        gate.set()
+        with pytest.raises(HomeAssistantError, match="newer setpoint"):
+            await first
+        assert controller.accepted_power == 900
+        controller.stop()
 
 
 # ===========================================================================

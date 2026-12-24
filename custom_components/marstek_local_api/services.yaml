@@ -167,3 +167,26 @@ set_passive_mode:
           max: 86400
           step: 60
           unit_of_measurement: s
+
+set_drive_power:
+  name: Set Drive Power
+  description: Hold the selected battery at a power in Drive mode, until another power or mode is set. The action fails if the battery does not accept the power within 60 seconds.
+  fields:
+    device_id:
+      name: Battery
+      description: "Select the battery to control."
+      required: true
+      selector:
+        device:
+          integration: marstek_local_api
+    power:
+      name: Power
+      description: Power in watts, within the Drive limits of the battery. Negative values = charging, positive values = discharging.
+      required: true
+      example: -1000
+      selector:
+        number:
+          min: -10000
+          max: 10000
+          step: 10
+          unit_of_measurement: W

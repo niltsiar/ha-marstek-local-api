@@ -20,6 +20,7 @@ from .const import (
     MODE_PASSIVE,
     SERVICE_CLEAR_MANUAL_SCHEDULES,
     SERVICE_REQUEST_SYNC,
+    SERVICE_SET_DRIVE_POWER,
     SERVICE_SET_MANUAL_SCHEDULE,
     SERVICE_SET_MANUAL_SCHEDULES,
     SERVICE_SET_PASSIVE_MODE,
@@ -92,6 +93,27 @@ SERVICE_SET_PASSIVE_MODE_SCHEMA = vol.Schema(
 )
 
 
+SERVICE_SET_DRIVE_POWER_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): cv.string,
+        vol.Required("power"): vol.Coerce(int),
+    }
+)
+
+
+def _config_entry_ids(device: dr.DeviceEntry) -> set[str]:
+    """Return the config entries of a device.
+
+    Home Assistant 2027.10 removes ``config_entries`` for a device of one
+    entry. Older versions have no ``config_entry_id``, and a composite device
+    lists its entries only in ``config_entries``.
+    """
+    entry_id = getattr(device, "config_entry_id", None)
+    if entry_id is None or getattr(device, "is_composite_device", False):
+        return device.config_entries
+    return {entry_id}
+
+
 def _resolve_device_context(
     hass: HomeAssistant,
     device_id: str,
@@ -106,12 +128,13 @@ def _resolve_device_context(
     if not device_entry:
         raise HomeAssistantError(f"Unknown device_id: {device_id}")
 
-    if not device_entry.config_entries:
+    entry_ids = _config_entry_ids(device_entry)
+    if not entry_ids:
         raise HomeAssistantError(
             f"Device {device_id} is not associated with any Marstek config entry"
         )
 
-    for entry_id in device_entry.config_entries:
+    for entry_id in entry_ids:
         entry_payload = domain_data.get(entry_id)
         if not entry_payload:
             continue
@@ -225,13 +248,14 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             if not device_entry:
                 raise HomeAssistantError(f"Unknown device_id: {device_id}")
 
-            if not device_entry.config_entries:
+            entry_ids = _config_entry_ids(device_entry)
+            if not entry_ids:
                 raise HomeAssistantError(
                     f"Device {device_id} is not associated with any Marstek config entry"
                 )
 
             refreshed = False
-            for candidate_entry_id in device_entry.config_entries:
+            for candidate_entry_id in entry_ids:
                 entry_payload = domain_data.get(candidate_entry_id)
                 if not entry_payload:
                     continue
@@ -539,11 +563,30 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         schema=SERVICE_SET_PASSIVE_MODE_SCHEMA,
     )
 
+    async def _async_set_drive_power(call: ServiceCall) -> None:
+        """Hold a battery at a power in Drive mode."""
+        device_coordinator, aggregate_coordinator, _ = _resolve_device_context(hass, call.data["device_id"])
+        if device_coordinator.drive_controller is None:
+            raise HomeAssistantError(f"Drive mode is not available for device {call.data['device_id']}")
+
+        await device_coordinator.drive_controller.async_drive_at(call.data["power"])
+        hass.async_create_task(
+            _refresh_after_write(device_coordinator, aggregate_coordinator)
+        )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_DRIVE_POWER,
+        _async_set_drive_power,
+        schema=SERVICE_SET_DRIVE_POWER_SCHEMA,
+    )
+
     _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_REQUEST_SYNC)
     _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_SET_MANUAL_SCHEDULE)
     _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_SET_MANUAL_SCHEDULES)
     _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_CLEAR_MANUAL_SCHEDULES)
     _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_SET_PASSIVE_MODE)
+    _LOGGER.info("Registered service %s.%s", DOMAIN, SERVICE_SET_DRIVE_POWER)
 
 
 async def async_unload_services(hass: HomeAssistant) -> None:
@@ -567,6 +610,10 @@ async def async_unload_services(hass: HomeAssistant) -> None:
     if hass.services.has_service(DOMAIN, SERVICE_SET_PASSIVE_MODE):
         hass.services.async_remove(DOMAIN, SERVICE_SET_PASSIVE_MODE)
         _LOGGER.debug("Unregistered service %s.%s", DOMAIN, SERVICE_SET_PASSIVE_MODE)
+
+    if hass.services.has_service(DOMAIN, SERVICE_SET_DRIVE_POWER):
+        hass.services.async_remove(DOMAIN, SERVICE_SET_DRIVE_POWER)
+        _LOGGER.debug("Unregistered service %s.%s", DOMAIN, SERVICE_SET_DRIVE_POWER)
 
 
 async def _async_refresh_entry(entry_id: str, payload: dict) -> None:

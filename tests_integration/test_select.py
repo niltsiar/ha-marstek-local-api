@@ -60,26 +60,14 @@ async def test_select_option_sends_mode(hass, config_entry, mock_api):
 
 
 @pytest.mark.asyncio
-async def test_select_restored_and_reapplied(hass, config_entry, mock_api):
-    """After a restart the last option is re-applied once."""
-    mock_restore_cache(hass, [State(_ENTITY_ID, "Programmed")])
-    _fake_battery_mode(mock_api, "Auto")
-
-    await _setup_entry(hass, config_entry, mock_api)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    mock_api.set_es_mode.assert_awaited_once()
-    assert mock_api.set_es_mode.await_args.args[0]["mode"] == "Manual"
-    assert hass.states.get(_ENTITY_ID).state == "Programmed"
-
-
-@pytest.mark.asyncio
-async def test_select_unknown_state_not_reapplied(hass, config_entry, mock_api):
-    """An unknown restored state sends nothing."""
-    mock_restore_cache(hass, [State(_ENTITY_ID, "unknown")])
+@pytest.mark.parametrize("last_state", ["Programmed", "unknown"])
+async def test_restart_leaves_the_mode_of_the_battery(hass, config_entry, mock_api, last_state):
+    """After a restart the select follows the battery and sends nothing."""
+    mock_restore_cache(hass, [State(_ENTITY_ID, last_state)])
     _fake_battery_mode(mock_api, "Auto")
 
     await _setup_entry(hass, config_entry, mock_api)
     await hass.async_block_till_done(wait_background_tasks=True)
 
     mock_api.set_es_mode.assert_not_called()
+    assert hass.states.get(_ENTITY_ID).state == "Auto"

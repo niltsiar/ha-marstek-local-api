@@ -5,6 +5,29 @@
 
 Home Assistant integration that talks directly to Marstek Venus A/C/D/E batteries over the official Local API. It delivers local-only telemetry, mode control, and fleet-wide aggregation without relying on the Marstek cloud.
 
+## About this fork
+
+This is a fork of [Flodesirat/ha-marstek-local-api](https://github.com/Flodesirat/ha-marstek-local-api). It follows that project and can replace it: same domain, same entities, same config entries. You can use it, but there is no support yet, and Issues are off.
+
+What is different:
+
+| Area | In this fork |
+| --- | --- |
+| Drive mode | Starts only when you select it, or with the new `set_drive_power` action. A battery that is in Passive for another reason is left alone. |
+| Leaving Drive | The next mode stays. The battery finishes the 300 s countdown of the last Drive command also after a mode change, and then drops to Passive at 0 W. The integration now ends that countdown first, so a change from Drive to another mode takes about 5 seconds longer. |
+| Restart of Home Assistant | Only Drive starts again (at 0 W). Any other mode stays as the battery has it, and nothing is sent. |
+| Operating mode select | Shows *unknown* when the battery is in Passive and Drive is not active. |
+| `set_passive_mode` | Still available. A later version of this fork will remove it: use `set_drive_power` for new automations. |
+| Readings | A corrupted capacity (for example 536,908 kWh) or CT power is ignored, and the last good reading stays. |
+| Marstek System energy totals | Unknown while a battery does not report its counter. The total no longer drops and comes back, which the Energy dashboard counts as new energy. |
+| No fixed IP address (broadcast) | The integration no longer takes its own request for the answer of the battery. |
+| Home Assistant 2027.10 | Does not use the device registry attribute that this version removes. |
+
+What was tested on real hardware: two Venus E 3.0 with firmware 151, in one config entry. The passive mode countdown was measured there. These parts come from raw data in the reports of other users and were **not tested on real hardware**:
+
+- Venus D with firmware 142 to 153: battery temperature and capacity.
+- Broadcast mode.
+
 ---
 
 ## 1. Enable the Local API
@@ -22,11 +45,11 @@ Home Assistant integration that talks directly to Marstek Venus A/C/D/E batterie
 ### Via HACS
 1. Click this button:
 
-[![Open this repository in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Flodesirat&repository=ha-marstek-local-api&category=integration)
+[![Open this repository in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=niltsiar&repository=ha-marstek-local-api&category=integration)
 
 Or:
 1. Open **HACS → Integrations → Custom repositories**.
-2. Add `https://github.com/Flodesirat/ha-marstek-local-api` as an *Integration*.
+2. Add `https://github.com/niltsiar/ha-marstek-local-api` as an *Integration*. Remove the original repository from HACS first if you installed it from there; your config entries stay.
 3. Install **Marstek Local API** and restart Home Assistant.
 
 ### Manual copy
@@ -112,8 +135,8 @@ Each battery exposes a `select.<battery>_operating_mode` entity (e.g. `select.ma
 | **UPS** | `UPS` (`ups_cfg.enable = 1`), **charges from the grid**, see the warning below |
 | **Drive** | `Passive` at the setpoint of `number.<battery>_drive_grid_power`, **maintained** by the integration, see [Drive Mode](#drive-mode) |
 
-- Auto, AI, Programmed and UPS are sent **once** when you pick them; nothing maintains them afterwards. The select then shows what the battery reports (`ES.GetMode`, medium tier). A battery reported in `Passive` is shown as **Drive**, but the integration sends nothing until you select Drive.
-- On a Home Assistant restart, the last option shown is **re-applied once** (Drive restarts at 0 W).
+- Auto, AI, Programmed and UPS are sent **once** when you pick them; nothing maintains them afterwards. The select then shows what the battery reports (`ES.GetMode`, medium tier). A battery reported in `Passive` while Drive is not active shows as *unknown*.
+- After a Home Assistant restart, only **Drive** starts again, at 0 W. The other modes stay as the battery has them.
 
 > ⚠️ **UPS mode is not in the official Open API documentation.** Tested on a Venus A (firmware 148.7, reported as `1487`): `ES.SetMode` accepts it, `ES.GetMode` then reports `UPS`, and the battery **immediately starts charging from the grid** (about 1.3–1.5 kW at 19 % SOC). Selecting any other option leaves it. Still unknown: whether `ups_cfg` is required or takes other fields, what the battery does once full, and the name the Marstek app gives this mode. Use it knowingly.
 
@@ -128,9 +151,13 @@ How the setpoint is sent (`ES.SetMode` Passive, on the high-priority queue that 
 - **at once** when it moves by **30 W or more** from the value last accepted (or being sent); smaller changes wait for the refresh, so a little export or import is accepted;
 - **refreshed**: the exact current setpoint is re-sent at most **60 s** after the last accepted command;
 - **`cd_time` = 300 s** on every command: if Home Assistant stops, the battery leaves Passive on its own within 5 minutes;
-- **Passive kept up**: if polling reads any other mode while the select is on Drive (the battery was seen to drop back to Manual on its own), Passive is re-sent at once. Leaving Drive is therefore only possible from Home Assistant (the select or a mode button); a mode change made in the Marstek app is overwritten. This relies on `ES.GetMode` polling (medium tier, option *Poll operating mode*): with polling disabled the mode is not checked.
+- **Passive kept up**: if polling reads any other mode while the select is on Drive (the battery was seen to drop back to Manual on its own), Passive is re-sent at once. Leaving Drive is therefore only possible from Home Assistant (the select, a mode button or `set_passive_mode`); a mode change made in the Marstek app is overwritten. This relies on `ES.GetMode` polling (medium tier, option *Poll operating mode*): with polling disabled the mode is not checked.
 
-Setpoint resets: entering Drive and restarting Home Assistant in Drive both reset the setpoint to **0 W**; Drive then waits for new setpoints. The `set_passive_mode` service ends Drive on that battery and sends one Passive command with its own power and duration.
+To enter Drive at a power in one step, use the [`set_drive_power`](#drive-power) action.
+
+Leaving Drive takes about 5 seconds: the integration first replaces the 300 s countdown with a short one at 0 W and lets it run out. Without this, the battery drops to Passive at 0 W when the old countdown ends, whatever mode it is in.
+
+Setpoint resets: entering Drive from the select and restarting Home Assistant in Drive both reset the setpoint to **0 W**; Drive then waits for new setpoints. The `set_passive_mode` service ends Drive on that battery and sends one Passive command with its own power and duration.
 
 **Power limits.** The number's range comes from the battery model, and can be changed per battery in *Settings → Devices & services → Marstek Local API → Configure → Drive mode power limits*. Model defaults (charge / discharge); only the Venus A values are confirmed, the others are **not verified against Marstek datasheets**:
 
@@ -178,7 +205,7 @@ Each battery also exposes three button entities for quick mode switching:
 
 Pressing a mode button also leaves Drive.
 
-The `sensor.marstek_operating_mode` displays the current active mode (Auto, AI, Manual, Passive, or UPS). **Passive mode** is what the Drive option uses; it can also be set with the `set_passive_mode` service (see Services section below), which Drive now overrides.
+The `sensor.marstek_operating_mode` displays the current active mode (Auto, AI, Manual, Passive, or UPS). **Passive mode** is what the Drive option uses; it can also be set with the `set_passive_mode` service (see Services section below).
 
 ---
 
@@ -278,7 +305,29 @@ data:
 
 You can call these services from **Developer Tools → Services** or use them in automations and scripts.
 
+### Drive Power
+
+The `marstek_local_api.set_drive_power` action puts a battery in [Drive](#drive-mode) at a power, and Drive holds it until you set another power or another mode. Use it from an automation or an external controller that must know the result:
+
+- it sends **one** command, without a step at 0 W, also when the battery is already in Drive;
+- it returns when the battery has accepted the power. It fails when the battery refuses it or does not answer within 60 seconds (Drive stays on and keeps trying), when a newer power replaces it, or when Drive is stopped;
+- a power outside the limits of the battery is an error, and nothing is sent.
+
+| Parameter | Required | Type | Description |
+| --- | --- | --- | --- |
+| `device_id` | Yes | string | Battery to control |
+| `power` | Yes | integer | Power in watts (negative = charge, positive = discharge) |
+
+```yaml
+action: marstek_local_api.set_drive_power
+data:
+  device_id: "1234567890abcdef1234567890abcdef"
+  power: -1000  # Charge at 1000 W until another power or mode is set
+```
+
 ### Passive Mode Control
+
+> A later version of this fork will remove `set_passive_mode`. Use `set_drive_power` for new automations.
 
 The `marstek_local_api.set_passive_mode` service enables **Passive mode** for direct power control. Passive mode allows you to charge or discharge the selected battery at a specific power level for a defined duration.
 

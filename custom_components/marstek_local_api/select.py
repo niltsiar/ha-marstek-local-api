@@ -42,7 +42,10 @@ OPTION_TO_MODE: dict[str, str] = {
     MODE_UPS: MODE_UPS,
     OPTION_DRIVE: MODE_PASSIVE,
 }
-MODE_TO_OPTION: dict[str, str] = {mode: option for option, mode in OPTION_TO_MODE.items()}
+# A battery in Passive that Drive does not hold matches no option.
+MODE_TO_OPTION: dict[str, str] = {
+    mode: option for option, mode in OPTION_TO_MODE.items() if option != OPTION_DRIVE
+}
 
 
 async def async_setup_entry(
@@ -62,7 +65,6 @@ async def async_setup_entry(
             mac_suffix = mac.replace(":", "")[-4:]
             entities.append(
                 MarstekOperatingModeSelect(
-                    entry=entry,
                     coordinator=coordinator,
                     device_coordinator=coordinator.device_coordinators[mac],
                     device_mac=mac,
@@ -79,7 +81,6 @@ async def async_setup_entry(
         device_mac = entry.data.get("ble_mac") or entry.data.get("wifi_mac")
         entities.append(
             MarstekOperatingModeSelect(
-                entry=entry,
                 coordinator=coordinator,
                 device_coordinator=coordinator,
                 device_mac=device_mac,
@@ -102,8 +103,9 @@ class MarstekOperatingModeSelect(CoordinatorEntity, SelectEntity, RestoreEntity)
     Auto / AI / Programmed / UPS are sent once when selected; nothing
     maintains them afterwards. Drive hands over to the battery's Drive
     controller, which keeps Passive applied. The select shows Drive while the
-    controller is active, otherwise what the battery reports (ES.GetMode). On
-    HA restart the last shown option is re-applied once.
+    controller is active, otherwise what the battery reports (ES.GetMode).
+    After an HA restart only Drive starts again: the battery itself keeps the
+    other modes.
 
     In single-device mode ``coordinator`` and ``device_coordinator`` are the
     same object. In multi-device mode ``coordinator`` is the system coordinator
@@ -117,7 +119,6 @@ class MarstekOperatingModeSelect(CoordinatorEntity, SelectEntity, RestoreEntity)
 
     def __init__(
         self,
-        entry: ConfigEntry,
         coordinator: MarstekDataUpdateCoordinator | MarstekMultiDeviceCoordinator,
         device_coordinator: MarstekDataUpdateCoordinator,
         device_mac: str,
@@ -125,7 +126,6 @@ class MarstekOperatingModeSelect(CoordinatorEntity, SelectEntity, RestoreEntity)
     ) -> None:
         """Initialize the select."""
         super().__init__(coordinator)
-        self._entry = entry
         self.device_coordinator = device_coordinator
         self.device_mac = device_mac
         self._attr_unique_id = f"{device_mac}_operating_mode"
@@ -157,32 +157,18 @@ class MarstekOperatingModeSelect(CoordinatorEntity, SelectEntity, RestoreEntity)
         return MODE_TO_OPTION.get(mode)
 
     async def async_added_to_hass(self) -> None:
-        """Re-apply the last selected option once after a restart."""
+        """Start Drive again after a restart, if it was active."""
         await super().async_added_to_hass()
         if self._drive is not None:
             self.async_on_remove(self._drive.add_listener(self.async_write_ha_state))
 
         last_state = await self.async_get_last_state()
-        if last_state is None or last_state.state not in self.options:
-            return
-
-        self._entry.async_create_background_task(
-            self.hass,
-            self._async_reapply(last_state.state),
-            f"{DOMAIN}_reapply_operating_mode_{self.device_mac}",
-        )
+        if last_state is not None and last_state.state == OPTION_DRIVE and self._drive is not None:
+            self._drive.start()
 
     async def async_select_option(self, option: str) -> None:
         """Send the selected operating mode to the battery."""
         await self._async_apply(option)
-
-    async def _async_reapply(self, option: str) -> None:
-        """Re-apply a restored option, logging instead of raising on failure."""
-        _LOGGER.info("Re-applying operating mode %s to %s after restart", option, self.device_mac)
-        try:
-            await self._async_apply(option)
-        except HomeAssistantError as err:
-            _LOGGER.warning("Could not re-apply operating mode after restart: %s", err)
 
     async def _async_apply(self, option: str) -> None:
         """Send ES.SetMode for ``option``, with retries."""
@@ -197,7 +183,7 @@ class MarstekOperatingModeSelect(CoordinatorEntity, SelectEntity, RestoreEntity)
             return
 
         if self._drive is not None:
-            self._drive.stop()
+            await self._drive.async_release()
 
         mode = OPTION_TO_MODE[option]
         config = build_mode_config(mode)

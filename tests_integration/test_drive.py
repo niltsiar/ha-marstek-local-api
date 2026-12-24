@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from homeassistant.core import State
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed, mock_restore_cache
@@ -38,7 +41,7 @@ def _drive_calls(mock_api) -> list[int]:
     powers = []
     for call in mock_api.set_es_mode.await_args_list:
         config = call.args[0]
-        if config["mode"] == "Passive":
+        if config["mode"] == "Passive" and config["passive_cfg"]["cd_time"] != 3:  # 3 s: leaving Drive
             assert config["passive_cfg"]["cd_time"] == 300
             assert call.kwargs == {"priority": True}
             powers.append(config["passive_cfg"]["power"])
@@ -58,9 +61,10 @@ async def _poll_mode(hass, entry) -> None:
 
 
 async def _select(hass, option: str) -> None:
-    await hass.services.async_call(
-        "select", "select_option", {"entity_id": _SELECT, "option": option}, blocking=True
-    )
+    with patch("custom_components.marstek_local_api.drive.DRIVE_RELEASE_WAIT", 0):
+        await hass.services.async_call(
+            "select", "select_option", {"entity_id": _SELECT, "option": option}, blocking=True
+        )
     await hass.async_block_till_done()
 
 
@@ -148,6 +152,10 @@ async def test_other_option_stops_drive(hass, config_entry, mock_api):
     await _select(hass, "Auto")
     assert battery["mode"] == "Auto"
     assert hass.states.get(_SELECT).state == "Auto"
+    assert [call.args[0] for call in mock_api.set_es_mode.await_args_list[1:]] == [
+        {"mode": "Passive", "passive_cfg": {"power": 0, "cd_time": 3}},  # Ends the 300 s countdown
+        {"mode": "Auto", "auto_cfg": {"enable": 1}},
+    ]
 
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=120))
     await hass.async_block_till_done()
@@ -163,7 +171,8 @@ async def test_polled_passive_sends_nothing(hass, config_entry, mock_api):
     await _setup_entry(hass, config_entry, mock_api)
     await hass.async_block_till_done(wait_background_tasks=True)
 
-    assert hass.states.get(_SELECT).state == "Drive"
+    assert hass.states.get(_SELECT).state == "unknown"
+    assert hass.states.get("sensor.marstek_venus_a_operating_mode").state == "Passive"
     assert _drive_calls(mock_api) == []
 
     await _select(hass, "Auto")
@@ -181,6 +190,32 @@ async def test_restart_in_drive_reapplies_zero(hass, config_entry, mock_api):
     assert _drive_calls(mock_api) == [0]
     assert hass.states.get(_SELECT).state == "Drive"
     assert float(hass.states.get(_NUMBER).state) == 0
+
+    await _select(hass, "Auto")
+
+
+@pytest.mark.asyncio
+async def test_set_drive_power_action(hass, config_entry, mock_api):
+    """The action enters Drive at its power with one command, and Drive holds it."""
+    battery = _fake_battery(mock_api)
+    await _setup_entry(hass, config_entry, mock_api)
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), config_entry.entry_id)
+
+    await hass.services.async_call(
+        DOMAIN, "set_drive_power", {"device_id": device.id, "power": -1250}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+    assert _drive_calls(mock_api) == [-1250]
+    assert battery["mode"] == "Passive"
+    assert hass.states.get(_SELECT).state == "Drive"
+    assert float(hass.states.get(_NUMBER).state) == -1250
+
+    with pytest.raises(HomeAssistantError, match="outside the Drive limits"):
+        await hass.services.async_call(
+            DOMAIN, "set_drive_power", {"device_id": device.id, "power": 1600}, blocking=True
+        )
+    assert _drive_calls(mock_api) == [-1250]
 
     await _select(hass, "Auto")
 

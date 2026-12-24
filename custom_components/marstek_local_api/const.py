@@ -89,6 +89,9 @@ OPERATING_MODES: Final = [MODE_AUTO, MODE_AI, MODE_MANUAL, MODE_PASSIVE, MODE_UP
 DRIVE_MIN_STEP: Final = 30  # W: smaller setpoint changes wait for the refresh
 DRIVE_REFRESH_INTERVAL: Final = 60  # s: setpoint re-sent at most this long after the last accepted command
 DRIVE_CD_TIME: Final = 300  # s: Passive countdown; the battery leaves Passive on its own if HA stops
+DRIVE_RELEASE_CD_TIME: Final = 3  # s: countdown that replaces DRIVE_CD_TIME when leaving Drive
+DRIVE_RELEASE_WAIT: Final = 5  # s: from the answer to that command until the next mode is sent
+DRIVE_CONFIRM_TIMEOUT: Final = 60  # s: set_drive_power fails if the battery has not accepted by then
 # Default (max charge W, max discharge W) per base model, overridable per battery
 # in the options. Venus A confirmed by the maintainer; the others are not verified
 # against Marstek datasheets. Models not listed use
@@ -132,6 +135,7 @@ SERVICE_SET_MANUAL_SCHEDULE: Final = "set_manual_schedule"
 SERVICE_SET_MANUAL_SCHEDULES: Final = "set_manual_schedules"
 SERVICE_CLEAR_MANUAL_SCHEDULES: Final = "clear_manual_schedules"
 SERVICE_SET_PASSIVE_MODE: Final = "set_passive_mode"
+SERVICE_SET_DRIVE_POWER: Final = "set_drive_power"
 
 # Schedule configuration
 WEEKDAY_MAP: Final = {

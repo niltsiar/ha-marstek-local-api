@@ -75,11 +75,11 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-def _stop_drive(device_coordinator) -> None:
+async def _async_release_drive(device_coordinator) -> None:
     """Leave Drive mode, otherwise its controller would re-impose Passive."""
     controller = getattr(device_coordinator, "drive_controller", None)
     if controller is not None:
-        controller.stop()
+        await controller.async_release()
 
 
 class MarstekModeButton(CoordinatorEntity, ButtonEntity):
@@ -117,7 +117,7 @@ class MarstekModeButton(CoordinatorEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Handle the button press."""
         config = self._build_mode_config()
-        _stop_drive(self.coordinator)
+        await _async_release_drive(self.coordinator)
 
         success = False
         last_error: str | None = None
@@ -268,7 +268,7 @@ class MarstekMultiDeviceModeButton(CoordinatorEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Handle the button press."""
         config = self._build_mode_config()
-        _stop_drive(self.device_coordinator)
+        await _async_release_drive(self.device_coordinator)
 
         success = False
         last_error: str | None = None
