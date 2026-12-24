@@ -1085,6 +1085,8 @@ class _Exchange:  # pylint: disable=too-few-public-methods
     def handler(self, message, addr) -> None:
         """Handle command response."""
         client = self._client
+        if "method" in message and "result" not in message and "error" not in message:
+            return  # Our own request, received back when it goes to the broadcast address
         if message.get("id") == self.msg_id:
             if client.host and addr[0] != client.host:
                 _LOGGER.debug("Ignoring response from wrong host: %s (expected %s)", addr[0], client.host)

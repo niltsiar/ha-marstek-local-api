@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Callable
+from typing import Any, Callable, Coroutine
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from .api import MarstekCommandSuperseded
 from .compatibility import get_base_model
@@ -15,11 +16,17 @@ from .const import (
     CONF_DRIVE_MAX_DISCHARGE,
     CONF_DRIVE_POWER_LIMITS,
     DOMAIN,
+    DRIVE_CD_TIME,
+    DRIVE_CONFIRM_TIMEOUT,
     DRIVE_DEFAULT_POWER_LIMITS,
     DRIVE_MIN_STEP,
     DRIVE_POWER_LIMITS,
     DRIVE_REFRESH_INTERVAL,
+    DRIVE_RELEASE_CD_TIME,
+    DRIVE_RELEASE_WAIT,
+    MAX_RETRIES,
     MODE_PASSIVE,
+    RETRY_DELAY,
 )
 from .modes import build_drive_config
 
@@ -53,8 +60,8 @@ class MarstekDriveController:
       accepted command (or after a rejected one);
     - at once when polling reads any mode other than Passive while active.
 
-    A polled transition to Passive while inactive activates Drive with the
-    current setpoint. ``device_coordinator`` owns the battery's API and data;
+    A battery polled in Passive while Drive is inactive is left alone.
+    ``device_coordinator`` owns the battery's API and data;
     ``listen_coordinator`` is the coordinator whose updates carry new polls
     (the system coordinator in multi-device entries).
     """
@@ -82,9 +89,10 @@ class MarstekDriveController:
         self.accepted_power: int | None = None  # Last value the battery accepted
         self._pending_power: int | None = None  # Value of the send in progress
         self._send_task: asyncio.Task | None = None
+        self._mode_changes: dict[asyncio.Task, bool] = {}  # In progress; True: started in Drive
+        self._countdown_ends = 0.0  # Loop time until which the last Drive countdown can run
         self._refresh_handle: asyncio.TimerHandle | None = None
         self._last_poll_at: float | None = None
-        self._last_polled_mode: str | None = None
         self._listeners: list[Callable[[], None]] = []
         self._unsub_coordinator: Callable[[], None] | None = None
 
@@ -100,6 +108,7 @@ class MarstekDriveController:
     def async_shutdown(self) -> None:
         """Stop the controller and stop watching polls (entry unload)."""
         self.stop()
+        self._cancel_mode_changes()
         if self._unsub_coordinator is not None:
             self._unsub_coordinator()
             self._unsub_coordinator = None
@@ -121,7 +130,8 @@ class MarstekDriveController:
         self._activate()
 
     def stop(self) -> None:
-        """Leave Drive: stop refreshing and drop the send in progress."""
+        """Leave Drive: stop refreshing and drop the commands in progress."""
+        self._cancel_mode_changes(only_leaving=True)
         was_active = self.active
         self.active = False
         self.accepted_power = None
@@ -131,8 +141,99 @@ class MarstekDriveController:
             self._send_task.cancel()
         self._send_task = None
         if was_active:
+            self._countdown_ends = asyncio.get_running_loop().time() + DRIVE_CD_TIME
             _LOGGER.info("Leaving Drive mode on %s", self.device_mac)
             self._notify()
+
+    async def async_set_mode(self, send: Callable[[], Coroutine[Any, Any, None]]) -> None:
+        """Leave Drive, then run ``send``, which puts the battery in another mode.
+
+        A later Drive command cancels the change, which would overwrite it. A
+        change that leaves Drive also goes on if its caller is cancelled: the
+        battery would stay at 0 W.
+        """
+        self.stop()
+        leaving = asyncio.get_running_loop().time() < self._countdown_ends
+        task = self._entry.async_create_background_task(
+            self.hass, self._async_leave(send, leaving), f"{DOMAIN}_set_mode_{self.device_mac}"
+        )
+        self._mode_changes[task] = leaving
+        task.add_done_callback(self._mode_changes.pop)
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            if not leaving:
+                task.cancel()
+            raise
+        if task.cancelled():
+            raise HomeAssistantError(f"A newer command replaced the mode change of {self.device_mac}")
+        task.result()
+
+    async def _async_leave(self, send: Callable[[], Coroutine[Any, Any, None]], leaving: bool) -> None:
+        """End the Passive countdown if one can run, then run ``send``.
+
+        The countdown survives a mode change: when it expires, the battery
+        drops to Passive at 0 W, whatever mode was set meanwhile. So a short
+        countdown at 0 W replaces it, and runs out before the next mode.
+        """
+        if leaving:
+            await self._async_end_countdown()
+            self._countdown_ends = asyncio.get_running_loop().time() + DRIVE_RELEASE_WAIT
+            await asyncio.sleep(DRIVE_RELEASE_WAIT)
+        await send()
+
+    async def _async_end_countdown(self) -> None:
+        config = build_drive_config(0, DRIVE_RELEASE_CD_TIME)
+        for attempt in range(1, MAX_RETRIES + 1):
+            try:
+                if await self.device_coordinator.api.set_es_mode(config):
+                    return
+                error = "device rejected the command"
+            except Exception as err:  # pylint: disable=broad-except
+                error = str(err)
+            _LOGGER.warning(
+                "Could not end the Drive countdown of %s (attempt %d/%d): %s",
+                self.device_mac, attempt, MAX_RETRIES, error,
+            )
+            if attempt < MAX_RETRIES:
+                await asyncio.sleep(RETRY_DELAY)
+        raise HomeAssistantError(f"{self.device_mac} did not leave Drive mode, its mode is not changed: {error}")
+
+    def _cancel_mode_changes(self, only_leaving: bool = False) -> None:
+        for task, leaving in list(self._mode_changes.items()):
+            if leaving or not only_leaving:
+                task.cancel()
+
+    async def async_drive_at(self, power: int) -> None:
+        """Enter or stay in Drive at ``power`` and wait until the battery accepts it.
+
+        Raises if the battery does not accept it in time. Drive stays active
+        then, and keeps trying.
+        """
+        if not self.min_power <= power <= self.max_power:
+            raise HomeAssistantError(
+                f"{power} W is outside the Drive limits of {self.device_mac} "
+                f"({self.min_power} to {self.max_power} W)"
+            )
+        self.setpoint = power
+        self.active = True
+        self._cancel_mode_changes()
+        self._send_now()
+        self._notify()
+
+        task = self._send_task
+        await asyncio.wait({task}, timeout=DRIVE_CONFIRM_TIMEOUT)
+        if not task.done():
+            raise HomeAssistantError(
+                f"{self.device_mac} did not answer within {DRIVE_CONFIRM_TIMEOUT} s; "
+                f"Drive keeps trying {power} W"
+            )
+        if task.cancelled():
+            raise HomeAssistantError(f"Drive mode was stopped on {self.device_mac}")
+        if (accepted := task.result()) is None:
+            raise HomeAssistantError(f"A newer setpoint replaced {power} W on {self.device_mac}")
+        if not accepted:
+            raise HomeAssistantError(f"{self.device_mac} did not accept {power} W; Drive tries again")
 
     def set_setpoint(self, power: float) -> None:
         """Store a new setpoint; send it at once if it moved enough."""
@@ -150,6 +251,7 @@ class MarstekDriveController:
 
     def _activate(self) -> None:
         self.active = True
+        self._cancel_mode_changes()
         self.accepted_power = None
         self._send_now()
         self._notify()
@@ -169,19 +271,21 @@ class MarstekDriveController:
             f"{DOMAIN}_drive_{self.device_mac}",
         )
 
-    async def _async_send(self, power: int) -> None:
+    async def _async_send(self, power: int) -> bool | None:
+        """Send ``power``. Return whether it was accepted, or None if replaced."""
         config = build_drive_config(power)
         try:
             accepted = await self.device_coordinator.api.set_es_mode(config, priority=True)
         except MarstekCommandSuperseded:
-            return  # A newer setpoint is being sent
+            return None  # A newer setpoint is being sent
         except Exception as err:  # pylint: disable=broad-except
             _LOGGER.warning("Drive command (%d W) to %s failed: %s", power, self.device_mac, err)
             accepted = False
 
         if not self.active or self._pending_power != power:
-            return  # Stopped, or a newer send took over meanwhile
+            return None  # Stopped, or a newer send took over meanwhile
         self._pending_power = None
+        self._schedule_refresh()
 
         if accepted:
             _LOGGER.debug("Drive setpoint %d W accepted by %s", power, self.device_mac)
@@ -189,7 +293,7 @@ class MarstekDriveController:
             self._update_cached_mode(config)
         else:
             _LOGGER.warning("Device %s rejected Drive setpoint %d W", self.device_mac, power)
-        self._schedule_refresh()
+        return accepted
 
     def _schedule_refresh(self) -> None:
         self._cancel_refresh()
@@ -214,18 +318,13 @@ class MarstekDriveController:
         self._last_poll_at = polled_at
 
         mode = (data.get("mode") or {}).get("mode")
-        previous, self._last_polled_mode = self._last_polled_mode, mode
 
-        if self.active:
-            if mode != MODE_PASSIVE and self._pending_power is None:
-                _LOGGER.warning(
-                    "%s reports %s while in Drive mode: re-applying Passive at %d W",
-                    self.device_mac, mode, self.setpoint,
-                )
-                self._send_now()
-        elif mode == MODE_PASSIVE and previous != MODE_PASSIVE:
-            _LOGGER.info("%s reports Passive: treating it as Drive at %d W", self.device_mac, self.setpoint)
-            self._activate()
+        if self.active and mode != MODE_PASSIVE and self._pending_power is None:
+            _LOGGER.warning(
+                "%s reports %s while in Drive mode: re-applying Passive at %d W",
+                self.device_mac, mode, self.setpoint,
+            )
+            self._send_now()
 
     def _update_cached_mode(self, config: dict) -> None:
         """Show Passive in the caches without resetting the polling timers."""

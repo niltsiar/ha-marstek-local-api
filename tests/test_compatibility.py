@@ -130,6 +130,13 @@ class TestCompatibilityMatrixFirmwareBoundary:
         m = CompatibilityMatrix(device_model="VenusD", firmware_version=154)
         assert m.scale_value(290, "bat_temp") == pytest.approx(2900.0)
 
+    @pytest.mark.parametrize("firmware", [142, 153])
+    def test_venus_d_fw142_temperature_and_capacity(self, firmware):
+        """Raw reply of a Venus D with FW 142: 24.2 °C, 83 % of 10240 Wh."""
+        m = CompatibilityMatrix(device_model="VenusD", firmware_version=firmware)
+        assert m.scale_value(242.0, "bat_temp") == pytest.approx(24.2)
+        assert m.scale_value(856.0, "bat_capacity") == pytest.approx(8560.0)
+
 
 class TestPVPowerScaling:
     """Verify pv_power scaling: Venus A ÷10, all other models unchanged."""

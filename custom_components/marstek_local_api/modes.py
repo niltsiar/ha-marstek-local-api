@@ -32,9 +32,9 @@ def build_mode_config(mode: str) -> dict:
     return {}
 
 
-def build_drive_config(power: int) -> dict:
+def build_drive_config(power: int, cd_time: int = DRIVE_CD_TIME) -> dict:
     """Build the Passive ES.SetMode config that applies a Drive setpoint."""
-    return {"mode": MODE_PASSIVE, "passive_cfg": {"power": int(power), "cd_time": DRIVE_CD_TIME}}
+    return {"mode": MODE_PASSIVE, "passive_cfg": {"power": int(power), "cd_time": cd_time}}
 
 
 def mode_state_from_config(mode: str, config: dict) -> dict:

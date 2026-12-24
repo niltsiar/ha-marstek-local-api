@@ -53,6 +53,10 @@ _DEVICE_DATA = {
 }
 
 
+async def _run(send):
+    await send()
+
+
 def _make_entry(**overrides):
     entry = MagicMock()
     entry.data = {**_DEVICE_DATA, **overrides}
@@ -66,6 +70,7 @@ def _make_coord(data=None):
     coord.data = data if data is not None else {"battery": {}}
     coord.api = MagicMock()
     coord.api.set_es_mode = AsyncMock(return_value=True)
+    coord.drive_controller.async_set_mode = AsyncMock(side_effect=_run)
     coord.async_refresh = AsyncMock()
     coord.async_set_updated_data = MagicMock()
     return coord
@@ -95,6 +100,7 @@ def _make_dev_coord(data=None):
     coord.data = data if data is not None else {"battery": {}}
     coord.api = MagicMock()
     coord.api.set_es_mode = AsyncMock(return_value=True)
+    coord.drive_controller.async_set_mode = AsyncMock(side_effect=_run)
     coord.async_refresh = AsyncMock()
     coord.async_set_updated_data = MagicMock()
     return coord
@@ -595,14 +601,14 @@ class TestModeButtonStopsDrive:
         btn = _make_single_btn(mode=MODE_AUTO, coord=coord)
         with patch("asyncio.sleep"):
             await btn.async_press()
-        coord.drive_controller.stop.assert_called_once_with()
+        coord.drive_controller.async_set_mode.assert_awaited_once()
 
     async def test_multi_device_stops_drive(self):
         dev_coord = _make_dev_coord()
         btn = _make_multi_btn(mode=MODE_AUTO, dev_coord=dev_coord)
         with patch("asyncio.sleep"):
             await btn.async_press()
-        dev_coord.drive_controller.stop.assert_called_once_with()
+        dev_coord.drive_controller.async_set_mode.assert_awaited_once()
 
     async def test_without_controller(self):
         coord = _make_coord()

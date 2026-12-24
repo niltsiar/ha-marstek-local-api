@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,6 +18,7 @@ _coordinator_mod = _load_integration_module("coordinator")
 _const_mod = _load_integration_module("const")
 
 _resolve_device_context = _services_mod._resolve_device_context
+_config_entry_ids = _services_mod._config_entry_ids
 _refresh_after_write = _services_mod._refresh_after_write
 _apply_local_mode_state = _services_mod._apply_local_mode_state
 _async_refresh_entry = _services_mod._async_refresh_entry
@@ -36,6 +38,8 @@ SERVICE_REQUEST_SYNC = _const_mod.SERVICE_REQUEST_SYNC
 SERVICE_SET_MANUAL_SCHEDULE = _const_mod.SERVICE_SET_MANUAL_SCHEDULE
 SERVICE_SET_MANUAL_SCHEDULES = _const_mod.SERVICE_SET_MANUAL_SCHEDULES
 SERVICE_CLEAR_MANUAL_SCHEDULES = _const_mod.SERVICE_CLEAR_MANUAL_SCHEDULES
+SERVICE_SET_PASSIVE_MODE = _const_mod.SERVICE_SET_PASSIVE_MODE
+SERVICE_SET_DRIVE_POWER = _const_mod.SERVICE_SET_DRIVE_POWER
 MODE_MANUAL = _const_mod.MODE_MANUAL
 MODE_PASSIVE = _const_mod.MODE_PASSIVE
 
@@ -84,7 +88,7 @@ def _make_device_entry(
     config_entries: set | None = None,
     identifiers: list | None = None,
 ) -> MagicMock:
-    entry = MagicMock()
+    entry = MagicMock(spec=["config_entries", "identifiers"])  # As before Home Assistant had config_entry_id
     entry.config_entries = {"entry1"} if config_entries is None else config_entries
     entry.identifiers = [(DOMAIN, "aa:bb:cc:dd:ee:ff")] if identifiers is None else identifiers
     return entry
@@ -353,7 +357,7 @@ class TestAsyncSetupServices:
         await async_setup_services(hass)
         hass.services.async_register.assert_not_called()
 
-    async def test_registers_all_four_services(self):
+    async def test_registers_all_services(self):
         hass = _make_hass()
         await async_setup_services(hass)
         registered_names = {
@@ -364,15 +368,8 @@ class TestAsyncSetupServices:
         assert SERVICE_SET_MANUAL_SCHEDULE in registered_names
         assert SERVICE_SET_MANUAL_SCHEDULES in registered_names
         assert SERVICE_CLEAR_MANUAL_SCHEDULES in registered_names
-        assert len(registered_names) == 4
-
-    async def test_set_passive_mode_is_not_registered(self):
-        """set_passive_mode was removed: Drive mode replaces it (#18)."""
-        hass = _make_hass()
-        await async_setup_services(hass)
-        registered_names = {call[0][1] for call in hass.services.async_register.call_args_list}
-        assert "set_passive_mode" not in registered_names
-        assert not hasattr(_const_mod, "SERVICE_SET_PASSIVE_MODE")
+        assert SERVICE_SET_PASSIVE_MODE in registered_names
+        assert SERVICE_SET_DRIVE_POWER in registered_names
 
 
 class TestAsyncUnloadServices:
@@ -381,7 +378,7 @@ class TestAsyncUnloadServices:
         hass = _make_hass()
         hass.services.has_service.return_value = True
         await async_unload_services(hass)
-        assert hass.services.async_remove.call_count == 4
+        assert hass.services.async_remove.call_count == 6
 
     async def test_unload_none_registered(self):
         hass = _make_hass()
@@ -666,3 +663,100 @@ class TestClearManualSchedulesHandler:
         coord, error = await self._run([False])
         coord.async_set_updated_data.assert_not_called()
         assert error is not None
+
+
+# ---------------------------------------------------------------------------
+# _async_set_passive_mode handler
+# ---------------------------------------------------------------------------
+
+class TestSetPassiveModeHandler:
+
+    async def _setup(self, coord):
+        mac = "aa:bb:cc:dd:ee:ff"
+        hass = _make_hass(domain_data={"entry1": {DATA_COORDINATOR: coord}})
+        handlers = await _setup_handlers(hass)
+        handler = handlers[SERVICE_SET_PASSIVE_MODE]
+        device_entry = _make_device_entry(
+            config_entries={"entry1"}, identifiers=[(DOMAIN, mac)]
+        )
+        registry = _make_registry(device_entry)
+        return handler, registry
+
+    async def test_success(self):
+        coord = _make_single_coord()
+        handler, registry = await self._setup(coord)
+        with patch.object(_services_mod.dr, "async_get", create=True, return_value=registry):
+            await handler(_make_call({"device_id": "dev1", "power": -500, "duration": 3600}))
+        coord.api.set_es_mode.assert_awaited_once_with(
+            {"mode": "Passive", "passive_cfg": {"power": -500, "cd_time": 3600}}
+        )
+        coord.async_set_updated_data.assert_called_once()
+
+    async def test_stops_drive_before_sending(self):
+        coord = _make_single_coord()
+        order = MagicMock()
+        order.attach_mock(coord.drive_controller.stop, "stop")
+        order.attach_mock(coord.api.set_es_mode, "send")
+        handler, registry = await self._setup(coord)
+        with patch.object(_services_mod.dr, "async_get", create=True, return_value=registry):
+            await handler(_make_call({"device_id": "dev1", "power": -500, "duration": 300}))
+        assert [call[0] for call in order.mock_calls] == ["stop", "send"]
+
+    async def test_rejected_raises(self):
+        coord = _make_single_coord()
+        coord.api.set_es_mode = AsyncMock(return_value=False)
+        handler, registry = await self._setup(coord)
+        with patch.object(_services_mod.dr, "async_get", create=True, return_value=registry):
+            with pytest.raises(HomeAssistantError, match="Failed to set passive mode"):
+                await handler(_make_call({"device_id": "dev1", "power": 0, "duration": 60}))
+
+    async def test_exception_raises(self):
+        coord = _make_single_coord()
+        coord.api.set_es_mode = AsyncMock(side_effect=RuntimeError("timeout"))
+        handler, registry = await self._setup(coord)
+        with patch.object(_services_mod.dr, "async_get", create=True, return_value=registry):
+            with pytest.raises(HomeAssistantError, match="Failed to set passive mode"):
+                await handler(_make_call({"device_id": "dev1", "power": 200, "duration": 120}))
+
+
+# ---------------------------------------------------------------------------
+# _async_set_drive_power handler
+# ---------------------------------------------------------------------------
+
+class TestSetDrivePowerHandler:
+
+    async def _call(self, coord, power):
+        hass = _make_hass(domain_data={"entry1": {DATA_COORDINATOR: coord}})
+        handler = (await _setup_handlers(hass))[SERVICE_SET_DRIVE_POWER]
+        registry = _make_registry(_make_device_entry())
+        with patch.object(_services_mod.dr, "async_get", create=True, return_value=registry):
+            await handler(_make_call({"device_id": "dev1", "power": power}))
+
+    async def test_hands_the_power_to_the_controller(self):
+        coord = _make_single_coord()
+        coord.drive_controller.async_drive_at = AsyncMock()
+        await self._call(coord, -750)
+        coord.drive_controller.async_drive_at.assert_awaited_once_with(-750)
+
+    async def test_without_controller_raises(self):
+        coord = _make_single_coord()
+        coord.drive_controller = None
+        with pytest.raises(HomeAssistantError, match="not available"):
+            await self._call(coord, 100)
+
+
+# ---------------------------------------------------------------------------
+# Config entries of a device, by Home Assistant version
+# ---------------------------------------------------------------------------
+
+class TestConfigEntryIds:
+
+    def test_without_config_entry_id(self):
+        assert _config_entry_ids(SimpleNamespace(config_entries={"a", "b"})) == {"a", "b"}
+
+    def test_single_entry_does_not_read_the_removed_attribute(self):
+        assert _config_entry_ids(SimpleNamespace(config_entry_id="a", is_composite_device=False)) == {"a"}
+
+    def test_composite_device_lists_each_entry(self):
+        device = SimpleNamespace(config_entry_id="a", is_composite_device=True, config_entries={"a", "b"})
+        assert _config_entry_ids(device) == {"a", "b"}

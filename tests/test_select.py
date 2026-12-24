@@ -68,7 +68,7 @@ def _make_entry(**data):
 
 def _make_single(mode="Auto"):
     coord = _make_dev_coord(mode)
-    entity = MarstekOperatingModeSelect(_make_entry(), coord, coord, _MAC, {})
+    entity = MarstekOperatingModeSelect(coord, coord, _MAC, {})
     entity.hass = MagicMock()
     return entity, coord
 
@@ -79,7 +79,7 @@ def _make_multi(mode="Auto"):
     system.data = {"devices": {_MAC: dev_coord.data}, "aggregates": {}}
     system.async_refresh = AsyncMock()
     system.async_set_updated_data = MagicMock()
-    entity = MarstekOperatingModeSelect(_make_entry(), system, dev_coord, _MAC, {})
+    entity = MarstekOperatingModeSelect(system, dev_coord, _MAC, {})
     entity.hass = MagicMock()
     return entity, dev_coord, system
 
@@ -162,7 +162,7 @@ class TestState:
 
     @pytest.mark.parametrize(
         ("reported", "expected"),
-        [("Auto", "Auto"), ("AI", "AI"), ("Manual", "Programmed"), ("UPS", "UPS"), ("Passive", "Drive")],
+        [("Auto", "Auto"), ("AI", "AI"), ("Manual", "Programmed"), ("UPS", "UPS"), ("Passive", None)],
     )
     def test_current_option_follows_reported_mode(self, reported, expected):
         entity, _ = _make_single(mode=reported)
@@ -249,45 +249,31 @@ class TestSelectOption:
 # ===========================================================================
 
 class TestRestore:
-    async def test_reapplies_last_option_once(self):
-        entity, coord = _make_single(mode="Auto")
-        entity.async_get_last_state = AsyncMock(return_value=SimpleNamespace(state="Programmed"))
-
-        await entity.async_added_to_hass()
-
-        entity._entry.async_create_background_task.assert_called_once()
-        _hass, coro, _name = entity._entry.async_create_background_task.call_args[0]
-        await coro
-        coord.api.set_es_mode.assert_awaited_once_with(EXPECTED_CONFIGS["Programmed"])
-        assert entity.current_option == "Programmed"
-
-    @pytest.mark.parametrize("last_state", [None, SimpleNamespace(state="unknown"), SimpleNamespace(state="unavailable")])
-    async def test_nothing_to_restore(self, last_state):
+    @pytest.mark.parametrize("state", ["Auto", "Programmed", "UPS", "unknown", None])
+    async def test_only_drive_is_restored(self, state):
         entity, coord = _make_single()
-        entity.async_get_last_state = AsyncMock(return_value=last_state)
+        drive = _with_drive(entity, coord)
+        entity.async_on_remove = MagicMock()
+        entity.async_get_last_state = AsyncMock(return_value=state and SimpleNamespace(state=state))
 
         await entity.async_added_to_hass()
 
-        entity._entry.async_create_background_task.assert_not_called()
+        drive.start.assert_not_called()
         coord.api.set_es_mode.assert_not_called()
-
-    async def test_reapply_failure_is_logged_only(self):
-        entity, coord = _make_single()
-        coord.api.set_es_mode = AsyncMock(return_value=False)
-
-        with patch("asyncio.sleep", new=AsyncMock()):
-            await entity._async_reapply("UPS")
-
-        assert coord.api.set_es_mode.await_count == MAX_RETRIES
 
 
 # ===========================================================================
 # Drive option
 # ===========================================================================
 
+async def _run(send):
+    await send()
+
+
 def _with_drive(entity, coord, active=False):
     drive = MagicMock()
     drive.active = active
+    drive.async_set_mode = AsyncMock(side_effect=_run)
     drive.add_listener = MagicMock(return_value="unsub")
     coord.drive_controller = drive
     return drive
@@ -319,16 +305,16 @@ class TestDrive:
             await entity.async_select_option("Drive")
 
     @pytest.mark.parametrize("option", list(EXPECTED_CONFIGS))
-    async def test_other_option_stops_the_controller_first(self, option):
+    async def test_other_option_goes_through_the_controller(self, option):
         entity, coord = _make_single()
         drive = _with_drive(entity, coord, active=True)
-        order = []
-        drive.stop.side_effect = lambda: order.append("stop")
-        coord.api.set_es_mode = AsyncMock(side_effect=lambda config: order.append("send") or True)
+        drive.async_set_mode.side_effect = None
 
         await entity.async_select_option(option)
+        coord.api.set_es_mode.assert_not_called()
 
-        assert order == ["stop", "send"]
+        await drive.async_set_mode.await_args.args[0]()
+        coord.api.set_es_mode.assert_awaited_once_with(EXPECTED_CONFIGS[option])
 
     async def test_follows_controller_updates(self):
         entity, coord = _make_single()
@@ -347,7 +333,5 @@ class TestDrive:
         entity.async_get_last_state = AsyncMock(return_value=SimpleNamespace(state="Drive"))
 
         await entity.async_added_to_hass()
-        _hass, coro, _name = entity._entry.async_create_background_task.call_args[0]
-        await coro
 
         drive.start.assert_called_once_with()

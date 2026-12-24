@@ -103,7 +103,8 @@ class CompatibilityMatrix:
         # Battery temperature (°C)
         "bat_temp": {
             ("VenusA",HW_VERSION_2, 0): 1.0,      # FW 0+: raw value in °C
-            ("VenusD",HW_VERSION_2, 0): 1.0,      # FW 0-153: raw value in °C
+            ("VenusD",HW_VERSION_2, 0): 1.0,      # FW 0-141: raw value in °C
+            ("VenusD",HW_VERSION_2, 142): 10.0,   # FW 142-153: raw value in deci-°C (÷10)
             ("VenusD",HW_VERSION_2, 154): 0.1,    # FW 154+: raw value in deci-°C (÷0.1 = ×10)
             ("VenusC",HW_VERSION_2, 0): 1.0,      # FW 0-153: raw value in °C
             ("VenusC",HW_VERSION_2, 154): 0.1,    # FW 154+: raw value in deci-°C (÷0.1 = ×10)
@@ -115,7 +116,8 @@ class CompatibilityMatrix:
         # Battery capacity (Wh)
         "bat_capacity": {
             ("VenusA",HW_VERSION_2, 0): 1.0,      # FW 0+: raw value in Wh
-            ("VenusD",HW_VERSION_2, 0): 100.0,    # FW 0-153: raw value in centi-Wh (÷100)
+            ("VenusD",HW_VERSION_2, 0): 100.0,    # FW 0-141: raw value in centi-Wh (÷100)
+            ("VenusD",HW_VERSION_2, 142): 0.1,    # FW 142-153: raw value in deca-Wh (÷0.1 = ×10)
             ("VenusD",HW_VERSION_2, 154): 1.0,    # FW 154+: raw value in Wh
             ("VenusC",HW_VERSION_2, 0): 100.0,    # FW 0-153: raw value in centi-Wh (÷100)
             ("VenusC",HW_VERSION_2, 154): 1.0,    # FW 154+: raw value in Wh

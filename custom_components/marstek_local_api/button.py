@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Coroutine
 import logging
+from typing import Any
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
@@ -75,11 +77,13 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-def _stop_drive(device_coordinator) -> None:
-    """Leave Drive mode, otherwise its controller would re-impose Passive."""
+async def _async_set_mode(device_coordinator, send: Callable[[], Coroutine[Any, Any, None]]) -> None:
+    """Run ``send`` after leaving Drive, whose controller would re-impose Passive."""
     controller = getattr(device_coordinator, "drive_controller", None)
-    if controller is not None:
-        controller.stop()
+    if controller is None:
+        await send()
+    else:
+        await controller.async_set_mode(send)
 
 
 class MarstekModeButton(CoordinatorEntity, ButtonEntity):
@@ -116,8 +120,10 @@ class MarstekModeButton(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Handle the button press."""
+        await _async_set_mode(self.coordinator, self._async_send_mode)
+
+    async def _async_send_mode(self) -> None:
         config = self._build_mode_config()
-        _stop_drive(self.coordinator)
 
         success = False
         last_error: str | None = None
@@ -267,8 +273,10 @@ class MarstekMultiDeviceModeButton(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Handle the button press."""
+        await _async_set_mode(self.device_coordinator, self._async_send_mode)
+
+    async def _async_send_mode(self) -> None:
         config = self._build_mode_config()
-        _stop_drive(self.device_coordinator)
 
         success = False
         last_error: str | None = None

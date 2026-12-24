@@ -27,6 +27,7 @@ def _make_multi_coordinator(device_data_list: list[dict]) -> MarstekMultiDeviceC
     coordinator = MarstekMultiDeviceCoordinator.__new__(MarstekMultiDeviceCoordinator)
     coordinator.devices = []
     coordinator.device_coordinators = {}
+    coordinator._reported_counters = set()
     coordinator.update_count = 1
     coordinator.dod_percent = 80
 
@@ -258,6 +259,41 @@ class TestAggregatesTwoDevicesPartlyDischarging:
 
     def test_total_battery_power(self, coordinator):
         assert coordinator._calculate_aggregates()["total_battery_power"] == -500
+
+
+# ---------------------------------------------------------------------------
+# Lifetime counters: the total never drops because one battery is missing
+# ---------------------------------------------------------------------------
+
+class TestLifetimeTotals:
+    @pytest.fixture
+    def coordinator(self):
+        return _make_multi_coordinator([
+            {"es": {"total_grid_input_energy": 137323}},
+            {"es": {"total_grid_input_energy": 122332}},
+        ])
+
+    def test_adds_all_batteries(self, coordinator):
+        assert coordinator._calculate_aggregates()["total_grid_import"] == 259655
+
+    def test_unknown_while_a_battery_stops_reporting_the_counter(self, coordinator):
+        coordinator._calculate_aggregates()
+        first = next(iter(coordinator.device_coordinators.values()))
+
+        first.data = {"es": {"total_grid_input_energy": None}}
+        assert coordinator._calculate_aggregates()["total_grid_import"] is None
+
+        first.data = {"es": {"total_grid_input_energy": 137400}}
+        assert coordinator._calculate_aggregates()["total_grid_import"] == 259732
+
+    @pytest.mark.parametrize("data", [None, {"device": {}}])
+    def test_unknown_until_each_battery_has_answered(self, coordinator, data):
+        next(iter(coordinator.device_coordinators.values())).data = data
+        assert coordinator._calculate_aggregates()["total_grid_import"] is None
+
+    def test_battery_without_the_counter_is_left_out(self):
+        coordinator = _make_multi_coordinator([{"es": {"total_pv_energy": 5000}}, {"es": {"ongrid_power": 0}}])
+        assert coordinator._calculate_aggregates()["total_pv_energy"] == 5000
 
 
 # ---------------------------------------------------------------------------

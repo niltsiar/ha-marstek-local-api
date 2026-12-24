@@ -395,20 +395,20 @@ unique id `<mac>_operating_mode`)
 - **Programmed** is only a label: the API value is `Manual`. The disabled
   slot 9 placeholder (`DEFAULT_MANUAL_MODE_CFG`) is required by the API and
   leaves the user's schedules untouched.
-- **Send once, then follow the battery** (all options but Drive). Selecting an option stops the Drive controller, then sends
+- **Send once, then follow the battery** (all options but Drive). Selecting an option goes through `async_set_mode()` of the Drive controller, which leaves Drive, then sends
   `ES.SetMode` (low priority, up to `MAX_RETRIES` with `RETRY_DELAY`), then
   writes the new mode into the coordinator cache, since `ES.GetMode` is only
   polled on the medium tier. Nothing maintains the mode afterwards:
   `current_option` is Drive while the battery's Drive controller is active,
-  otherwise it is derived from the reported mode (Passive maps to Drive).
+  otherwise it is derived from the reported mode (`None` for Passive, which
+  only an active controller shows as Drive).
 - **Drive** only calls `MarstekDriveController.start()` and returns: the
   command goes through the high-priority queue, which retries until answered,
   so the select does not wait for it.
-- **Restart.** The entity is a `RestoreEntity`. When the last state is one of
-  the options, it is re-applied once in a background task of the config
-  entry (cancelled on unload); a failure is only logged. Because the state
-  follows the battery, a mode changed from the Marstek app is what gets
-  re-applied, not an older selection.
+- **Restart.** The entity is a `RestoreEntity`. When the last state is Drive,
+  the controller starts again at 0 W. Nothing is sent for the other options:
+  the battery keeps its mode by itself, and a mode set meanwhile (Marstek app,
+  an automation) stays.
 - In multi-device entries the entity listens to the system coordinator and
   sends through the battery's own device coordinator; both caches are
   updated.
@@ -418,7 +418,7 @@ unique id `<mac>_operating_mode`)
   behaviour once full, are not verified.
 
 The mode buttons (`button.py`) remain and share the same configs. Pressing
-one also stops the Drive controller, which would otherwise re-impose Passive.
+one also leaves Drive.
 
 ### Drive Controller
 **Module:** `drive.py`, `MarstekDriveController`, one per battery, created in
@@ -440,8 +440,11 @@ of the send in progress), one refresh timer (`loop.call_later`).
 | `MarstekCommandSuperseded` | ignored: a newer setpoint is being sent |
 | Refresh timer | if active and nothing pending, send the exact setpoint |
 | New `ES.GetMode` poll, active, mode ≠ Passive, nothing pending | send now (Passive re-imposed) |
-| New poll, inactive, mode changes to Passive | active with the current setpoint (no reset), send now |
-| `stop()` (other option, mode button, unload) | inactive, timer cancelled, send task cancelled |
+| New poll, inactive, mode = Passive | nothing: the battery keeps the command it has |
+| `async_drive_at(v)` (`set_drive_power` action) | raise if outside the range; setpoint = v, active, send now (always, also for the same value); wait up to `DRIVE_CONFIRM_TIMEOUT` (60 s) for the answer and raise if there is none, or if the send is rejected, replaced or stopped |
+| `async_set_mode(send)` (other option, mode button) | `stop()`, end the countdown, `send()`, see below |
+| `set_passive_mode` service | `stop()`, then one low-priority Passive command |
+| `stop()` (also on unload) | inactive, timer cancelled, send task cancelled |
 
 - **Sends** use `api.set_es_mode(config, priority=True)` in an entry
   background task. A new send does not wait for the previous one: the API's
@@ -450,12 +453,24 @@ of the send in progress), one refresh timer (`loop.call_later`).
   no longer matches.
 - **Every command carries `cd_time` = `DRIVE_CD_TIME` (300 s)**, so the
   battery leaves Passive on its own within 5 minutes if HA stops refreshing.
+- **Leaving Drive.** The countdown survives a mode change: when it expires, the
+  battery drops to Passive at 0 W, in any mode (measured on a Venus E 3.0,
+  fw 151). `stop()` notes the latest time at which the countdown can end. Until
+  then, `async_set_mode()` first replaces it with 0 W for
+  `DRIVE_RELEASE_CD_TIME` (3 s, up to `MAX_RETRIES`) and waits
+  `DRIVE_RELEASE_WAIT` (5 s). If the battery confirms no attempt, it raises
+  and the mode is not sent.
+- **Order of commands.** Mode changes run in tasks that the controller knows. A
+  later `start()` or `async_drive_at()` cancels them, so an older mode cannot
+  land after a newer Drive command; the caller of the older one gets an error.
+  `stop()` cancels only a change that began in Drive. Such a change also goes on
+  if its caller is cancelled, because the battery would stay at 0 W. Without
+  Drive, a cancelled caller stops its own change.
 - **Poll detection.** The controller listens to the entity coordinator (the
   system coordinator in multi-device entries) and reacts only when
   `category_last_updated["mode"]` changes, so cache-only updates (including
-  its own) are ignored. Passive activates Drive only on a *transition*: after
-  `stop()` the cache still says Passive until the next mode lands, and that
-  must not restart Drive.
+  its own) are ignored. Only the select and `set_drive_power` start Drive: a polled Passive mode
+  can come from `set_passive_mode` or from an expired countdown.
 - **Cache update** writes `coordinator.data` and calls
   `async_update_listeners()` rather than `async_set_updated_data()`, which
   would reschedule polling on every setpoint change.

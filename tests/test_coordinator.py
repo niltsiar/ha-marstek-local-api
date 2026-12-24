@@ -824,6 +824,25 @@ class TestAsyncUpdateData:
         data = await coord._async_update_data()
         assert "battery" in data
 
+    @pytest.mark.parametrize(
+        ("category", "getter", "field", "corrupted"),
+        [
+            ("battery", "get_battery_status", "bat_capacity", 536904085),
+            ("battery", "get_battery_status", "rated_capacity", 536908868),
+            ("em", "get_em_status", "total_power", 4294967295383),
+            ("em", "get_em_status", "a_power", -4294967295383),
+        ],
+    )
+    @pytest.mark.parametrize("last", [None, 383])
+    async def test_corrupted_value_keeps_the_last_good_one(self, category, getter, field, corrupted, last):
+        coord = _make_coord(data={category: {field: last}} if last else {"old": 1},
+                            update_count=10, _device_mac="aabbccddeeff")
+        setattr(coord.api, getter, AsyncMock(return_value={"soc": 96, field: corrupted}))
+
+        data = await coord._async_update_data()
+
+        assert data[category] == {"soc": 96, field: last}
+
     async def test_es_total_pv_energy_scaled_by_10(self):
         """VenusA FW147: total_pv_energy raw is deca-Wh → scaled ×10 to Wh."""
         coord = _make_coord(data={"old": "data"}, update_count=10)
