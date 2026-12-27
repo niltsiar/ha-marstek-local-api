@@ -366,8 +366,9 @@ class TestSendingRules:
         controller, coord = _make_controller()
         controller.active = True
         controller._pending_power = 500
+        controller._send_number = 2
 
-        await controller._async_send(0)  # An older send finishing late
+        await controller._async_send(0, 1)  # An older send finishing late
 
         assert controller.accepted_power is None
         assert controller._pending_power == 500
@@ -400,6 +401,7 @@ class _Battery:
 
 
 AUTO = {"mode": "Auto"}
+MANUAL = {"mode": "Manual"}
 
 
 class TestLeaveDrive:
@@ -492,6 +494,19 @@ class TestLeaveDrive:
         assert all(call.args[0] != AUTO for call in coord.api.set_es_mode.await_args_list)
         controller.stop()
 
+    async def test_later_mode_change_cancels_one_that_still_waits(self):
+        controller, coord = _make_controller()
+        send, gate = self._blocked_auto(coord)
+        older = asyncio.ensure_future(controller.async_set_mode(send))
+        await _settle()
+
+        await controller.async_set_mode(lambda: coord.api.set_es_mode(MANUAL))
+        gate.set()
+        with pytest.raises(HomeAssistantError, match="newer command"):
+            await older
+
+        coord.api.set_es_mode.assert_awaited_once_with(MANUAL)
+
     async def test_set_passive_mode_cancels_a_release(self):
         controller, coord, _ = await self._drive_at(800)
         send = AsyncMock()
@@ -552,6 +567,30 @@ class TestLeaveDrive:
 # ===========================================================================
 
 class TestDriveAt:
+    async def test_same_power_as_the_refresh_in_progress_is_confirmed(self):
+        controller, coord = _make_controller()
+        await controller.async_drive_at(500)
+        refresh, command = asyncio.Event(), asyncio.Event()
+        waits = iter([refresh, command])
+
+        async def answer(config, **kwargs):
+            await next(waits).wait()
+            return True
+
+        coord.api.set_es_mode = AsyncMock(side_effect=answer)
+        controller._send_now()  # What the refresh timer does
+        await _settle()
+        call = asyncio.ensure_future(controller.async_drive_at(500))
+        await _settle()
+
+        refresh.set()
+        await _settle()
+        assert not call.done()
+        command.set()
+        await call
+        assert controller.accepted_power == 500
+        controller.stop()
+
     async def test_enters_drive_with_one_command(self):
         controller, coord = _make_controller()
 

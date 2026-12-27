@@ -89,6 +89,7 @@ class MarstekDriveController:
         self.accepted_power: int | None = None  # Last value the battery accepted
         self._pending_power: int | None = None  # Value of the send in progress
         self._send_task: asyncio.Task | None = None
+        self._send_number = 0  # Of the newest send: two sends can have the same power
         self._mode_changes: dict[asyncio.Task, bool] = {}  # In progress; True: started in Drive
         self._countdown_ends = 0.0  # Loop time until which the last Drive countdown can run
         self._refresh_handle: asyncio.TimerHandle | None = None
@@ -108,7 +109,7 @@ class MarstekDriveController:
     def async_shutdown(self) -> None:
         """Stop the controller and stop watching polls (entry unload)."""
         self.stop()
-        self._cancel_mode_changes()
+        self.cancel_mode_changes()
         if self._unsub_coordinator is not None:
             self._unsub_coordinator()
             self._unsub_coordinator = None
@@ -131,7 +132,7 @@ class MarstekDriveController:
 
     def stop(self) -> None:
         """Leave Drive: stop refreshing and drop the commands in progress."""
-        self._cancel_mode_changes(only_leaving=True)
+        self.cancel_mode_changes(only_leaving=True)
         was_active = self.active
         self.active = False
         self.accepted_power = None
@@ -148,11 +149,12 @@ class MarstekDriveController:
     async def async_set_mode(self, send: Callable[[], Coroutine[Any, Any, None]]) -> None:
         """Leave Drive, then run ``send``, which puts the battery in another mode.
 
-        A later Drive command cancels the change, which would overwrite it. A
-        change that leaves Drive also goes on if its caller is cancelled: the
-        battery would stay at 0 W.
+        A later Drive command or mode change cancels this one, which would
+        overwrite it. A change that leaves Drive also goes on if its caller is
+        cancelled: the battery would stay at 0 W.
         """
         self.stop()
+        self.cancel_mode_changes()
         leaving = asyncio.get_running_loop().time() < self._countdown_ends
         task = self._entry.async_create_background_task(
             self.hass, self._async_leave(send, leaving), f"{DOMAIN}_set_mode_{self.device_mac}"
@@ -199,7 +201,8 @@ class MarstekDriveController:
                 await asyncio.sleep(RETRY_DELAY)
         raise HomeAssistantError(f"{self.device_mac} did not leave Drive mode, its mode is not changed: {error}")
 
-    def _cancel_mode_changes(self, only_leaving: bool = False) -> None:
+    def cancel_mode_changes(self, only_leaving: bool = False) -> None:
+        """Cancel the mode changes in progress; ``only_leaving``: those that began in Drive."""
         for task, leaving in list(self._mode_changes.items()):
             if leaving or not only_leaving:
                 task.cancel()
@@ -217,7 +220,7 @@ class MarstekDriveController:
             )
         self.setpoint = power
         self.active = True
-        self._cancel_mode_changes()
+        self.cancel_mode_changes()
         self._send_now()
         self._notify()
 
@@ -251,7 +254,7 @@ class MarstekDriveController:
 
     def _activate(self) -> None:
         self.active = True
-        self._cancel_mode_changes()
+        self.cancel_mode_changes()
         self.accepted_power = None
         self._send_now()
         self._notify()
@@ -265,13 +268,14 @@ class MarstekDriveController:
         self._cancel_refresh()
         power = self.setpoint
         self._pending_power = power
+        self._send_number += 1
         self._send_task = self._entry.async_create_background_task(
             self.hass,
-            self._async_send(power),
+            self._async_send(power, self._send_number),
             f"{DOMAIN}_drive_{self.device_mac}",
         )
 
-    async def _async_send(self, power: int) -> bool | None:
+    async def _async_send(self, power: int, send_number: int) -> bool | None:
         """Send ``power``. Return whether it was accepted, or None if replaced."""
         config = build_drive_config(power)
         try:
@@ -282,7 +286,7 @@ class MarstekDriveController:
             _LOGGER.warning("Drive command (%d W) to %s failed: %s", power, self.device_mac, err)
             accepted = False
 
-        if not self.active or self._pending_power != power:
+        if not self.active or send_number != self._send_number:
             return None  # Stopped, or a newer send took over meanwhile
         self._pending_power = None
         self._schedule_refresh()

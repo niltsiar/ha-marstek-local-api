@@ -449,8 +449,8 @@ of the send in progress), one refresh timer (`loop.call_later`).
 - **Sends** use `api.set_es_mode(config, priority=True)` in an entry
   background task. A new send does not wait for the previous one: the API's
   single high-priority slot replaces it, and the replaced call raises
-  `MarstekCommandSuperseded`. A late result is dropped when `_pending_power`
-  no longer matches.
+  `MarstekCommandSuperseded`. Each send has a number, and only the newest
+  one stores its result: a late result is dropped, also for the same power.
 - **Every command carries `cd_time` = `DRIVE_CD_TIME` (300 s)**, so the
   battery leaves Passive on its own within 5 minutes if HA stops refreshing.
 - **Leaving Drive.** The countdown survives a mode change: when it expires, the
@@ -461,11 +461,13 @@ of the send in progress), one refresh timer (`loop.call_later`).
   `DRIVE_RELEASE_WAIT` (5 s). If the battery confirms no attempt, it raises
   and the mode is not sent.
 - **Order of commands.** Mode changes run in tasks that the controller knows. A
-  later `start()` or `async_drive_at()` cancels them, so an older mode cannot
-  land after a newer Drive command; the caller of the older one gets an error.
-  `stop()` cancels only a change that began in Drive. Such a change also goes on
-  if its caller is cancelled, because the battery would stay at 0 W. Without
-  Drive, a cancelled caller stops its own change.
+  later `start()`, `async_drive_at()` or `async_set_mode()` cancels them, so an
+  older mode that still retries cannot land after a newer command; the caller of
+  the older one gets an error. `stop()` cancels only a change that began in
+  Drive. Such a change also goes on if its caller is cancelled, because the
+  battery would stay at 0 W. Without Drive, a cancelled caller stops its own
+  change. `set_passive_mode` calls `stop()` and `cancel_mode_changes()`. The
+  schedule services do neither.
 - **Poll detection.** The controller listens to the entity coordinator (the
   system coordinator in multi-device entries) and reacts only when
   `category_last_updated["mode"]` changes, so cache-only updates (including

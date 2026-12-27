@@ -1,6 +1,7 @@
 """Integration tests for the Drive mode (select option, number entity, controller)."""
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -218,6 +219,36 @@ async def test_set_drive_power_action(hass, config_entry, mock_api):
     assert _drive_calls(mock_api) == [-1250]
 
     await _select(hass, "Auto")
+
+
+@pytest.mark.asyncio
+async def test_set_passive_mode_beats_a_mode_that_still_retries(hass, config_entry, mock_api):
+    """The battery refuses Auto once; the later action must not lose to the retry."""
+    accepted = []
+
+    async def set_es_mode(config, **kwargs):
+        if config["mode"] == "Auto" and mock_api.set_es_mode.await_count == 1:
+            return False
+        accepted.append(config["mode"])
+        return True
+
+    await _setup_entry(hass, config_entry, mock_api)
+    mock_api.set_es_mode.reset_mock()
+    mock_api.set_es_mode.side_effect = set_es_mode
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), config_entry.entry_id)
+
+    with patch("custom_components.marstek_local_api.select.RETRY_DELAY", 0.05):
+        older = asyncio.ensure_future(_select(hass, "Auto"))
+        while not mock_api.set_es_mode.await_count:
+            await asyncio.sleep(0)
+        await hass.services.async_call(
+            DOMAIN, "set_passive_mode",
+            {"device_id": device.id, "power": 0, "duration": 300}, blocking=True,
+        )
+        with pytest.raises(HomeAssistantError, match="newer command"):
+            await older
+
+    assert accepted == ["Passive"]
 
 
 @pytest.mark.asyncio
