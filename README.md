@@ -174,7 +174,7 @@ How the setpoint is sent (`ES.SetMode` Passive, on the high-priority queue that 
 
 To enter Drive at a power in one step, use the [`set_drive_power`](#drive-power) action.
 
-Leaving Drive takes 10 to 20 seconds: the integration first replaces the 300 s countdown with a short one at 0 W, lets it run out, and sends at most one command every 5 seconds. The battery stops with the first command. Without this, the battery drops to Passive at 0 W when the old countdown ends, whatever mode it is in. If the battery does not confirm this step, the mode change fails with an error. A Drive command that comes later also cancels a mode change that still waits, and the mode change then fails with an error.
+Leaving Drive takes 10 to 20 seconds: the integration first replaces the 300 s countdown with a short one at 0 W, lets it run out, and sends at most one command every 5 seconds. The battery stops with the first command. Without this, the battery drops to Passive at 0 W when the old countdown ends, whatever mode it is in. If the battery does not confirm this step, the mode change fails with an error. A later Drive command, mode change or `set_passive_mode` cancels a mode change that still waits or retries, and the older one then fails with an error. The schedule actions do not cancel anything.
 
 Setpoint resets: entering Drive from the select, and a restart of Home Assistant or a reload of the integration in Drive, reset the setpoint to **0 W**; Drive then waits for new setpoints. The `set_passive_mode` service ends Drive on that battery and sends one Passive command with its own power and duration.
 

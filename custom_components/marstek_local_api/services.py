@@ -515,9 +515,11 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         )
         target_label = device_identifier or device_id
 
-        # An active Drive controller would replace this setpoint at its next refresh
+        # An active Drive controller, or a mode change that still retries, would
+        # replace this setpoint
         if device_coordinator.drive_controller is not None:
             device_coordinator.drive_controller.stop()
+            device_coordinator.drive_controller.cancel_mode_changes()
 
         # Build passive mode config
         config = {
