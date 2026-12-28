@@ -253,9 +253,10 @@ class TestHandleMessage:
         assert len(received) == 1
         assert received[0][0] == msg
 
-    async def test_invalid_json_does_not_raise(self):
+    @pytest.mark.parametrize("frame", [b"not json {{{", b'{"id": 1, "src": "\xa0"}'])
+    async def test_damaged_frame_does_not_raise(self, frame):
         client = _make_client()
-        await client._handle_message(b"not json {{{", ("192.168.1.1", 30000))
+        await client._handle_message(frame, ("192.168.1.1", 30000))
 
     async def test_async_handler_is_awaited(self):
         client = _make_client()

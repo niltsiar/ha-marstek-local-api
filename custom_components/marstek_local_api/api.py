@@ -298,7 +298,7 @@ class MarstekUDPClient:
 
             _LOGGER.debug("Called %d handler(s) for message from %s", handlers_called, addr[0])
 
-        except json.JSONDecodeError as err:
+        except ValueError as err:  # Not UTF-8, or not JSON
             _LOGGER.error("Failed to decode JSON message from %s: %s (data: %s)", addr, err, data[:200])
 
     async def send_command(

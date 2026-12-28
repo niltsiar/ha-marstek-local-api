@@ -1,6 +1,8 @@
 """Integration tests for the operating mode select."""
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from homeassistant.core import State
 from homeassistant.helpers import entity_registry as er
@@ -57,6 +59,40 @@ async def test_select_option_sends_mode(hass, config_entry, mock_api):
     mock_api.set_es_mode.assert_awaited_once_with({"mode": "UPS", "ups_cfg": {"enable": 1}})
     assert hass.states.get(_ENTITY_ID).state == "UPS"
     assert hass.states.get("sensor.marstek_venus_a_operating_mode").state == "UPS"
+
+
+@pytest.mark.asyncio
+async def test_update_in_progress_keeps_the_new_mode(hass, config_entry, mock_api):
+    """An update that began before the mode change ends after it, without a mode poll."""
+    _fake_battery_mode(mock_api, "Passive")
+    await _setup_entry(hass, config_entry, mock_api)
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]["coordinator"]
+    es_status, answer = mock_api.get_es_status.return_value, asyncio.Event()
+
+    async def late_answer(**kwargs):
+        await answer.wait()
+        return es_status
+
+    mock_api.get_es_status.side_effect = late_answer
+    calls = mock_api.get_es_status.await_count
+    mode_polls = mock_api.get_es_mode.await_count
+    update = asyncio.ensure_future(coordinator.async_refresh())
+    while mock_api.get_es_status.await_count == calls:
+        await asyncio.sleep(0)
+
+    mock_api.get_es_status.side_effect = None
+    change = asyncio.ensure_future(hass.services.async_call(
+        "select", "select_option", {"entity_id": _ENTITY_ID, "option": "Auto"}, blocking=True
+    ))
+    while not mock_api.set_es_mode.await_count:
+        await asyncio.sleep(0)
+    answer.set()
+    await asyncio.gather(update, change)
+    await hass.async_block_till_done()
+
+    assert mock_api.get_es_mode.await_count == mode_polls
+    assert hass.states.get(_ENTITY_ID).state == "Auto"
+    assert hass.states.get("sensor.marstek_venus_a_operating_mode").state == "Auto"
 
 
 @pytest.mark.asyncio

@@ -712,6 +712,8 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
                     mode_status = await self.api.get_es_mode(**_command_kwargs())
                     if mode_status and "mode" in mode_status:
                         data["mode"] = {"mode": mode_status["mode"]}
+                        if self.data:
+                            self.data["mode"] = data["mode"]
                         self.category_last_updated["mode"] = time.time()
                         had_success = True
                 except Exception as err:
@@ -754,6 +756,10 @@ class MarstekDataUpdateCoordinator(DataUpdateCoordinator):
                         had_success = True
                 except Exception as err:
                     _LOGGER.debug("Failed to get BLE status: %s", err)
+
+            # A mode set or polled during this update is newer than the copy made at its start
+            if self.data and "mode" in self.data:
+                data["mode"] = self.data["mode"]
 
             # Increment update counter
             self.update_count += 1
