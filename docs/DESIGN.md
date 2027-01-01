@@ -443,7 +443,6 @@ of the send in progress), one refresh timer (`loop.call_later`).
 | New poll, inactive, mode = Passive | nothing: the battery keeps the command it has |
 | `async_drive_at(v)` (`set_drive_power` action) | raise if outside the range; setpoint = v, active, send now (always, also for the same value); wait up to `DRIVE_CONFIRM_TIMEOUT` (60 s) for the answer and raise if there is none, or if the send is rejected, replaced or stopped |
 | `async_set_mode(send)` (other option, mode button) | `stop()`, end the countdown, `send()`, see below |
-| `set_passive_mode` service | `stop()`, then one low-priority Passive command |
 | `stop()` (also on unload) | inactive, timer cancelled, send task cancelled |
 
 - **Sends** use `api.set_es_mode(config, priority=True)` in an entry
@@ -466,13 +465,12 @@ of the send in progress), one refresh timer (`loop.call_later`).
   the older one gets an error. `stop()` cancels only a change that began in
   Drive. Such a change also goes on if its caller is cancelled, because the
   battery would stay at 0 W. Without Drive, a cancelled caller stops its own
-  change. `set_passive_mode` calls `stop()` and `cancel_mode_changes()`. The
-  schedule services do neither.
+  change. The schedule services do not cancel anything.
 - **Poll detection.** The controller listens to the entity coordinator (the
   system coordinator in multi-device entries) and reacts only when
   `category_last_updated["mode"]` changes, so cache-only updates (including
   its own) are ignored. Only the select and `set_drive_power` start Drive: a polled Passive mode
-  can come from `set_passive_mode` or from an expired countdown.
+  can come from an expired countdown or from another program.
 - **Cache update** writes `coordinator.data` and calls
   `async_update_listeners()` rather than `async_set_updated_data()`, which
   would reschedule polling on every setpoint change.

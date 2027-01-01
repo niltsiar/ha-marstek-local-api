@@ -507,13 +507,13 @@ class TestLeaveDrive:
 
         coord.api.set_es_mode.assert_awaited_once_with(MANUAL)
 
-    async def test_set_passive_mode_cancels_a_release(self):
+    async def test_stop_cancels_a_release(self):
         controller, coord, _ = await self._drive_at(800)
         send = AsyncMock()
         change = asyncio.ensure_future(controller.async_set_mode(send))
         await _settle()
 
-        controller.stop()  # What set_passive_mode does before it sends
+        controller.stop()
 
         with pytest.raises(HomeAssistantError, match="newer command"):
             await change
