@@ -19,7 +19,7 @@ What is different:
 | Leaving Drive | The next mode stays. The battery finishes the 300 s countdown of the last Drive command also after a mode change, and then drops to Passive at 0 W. The integration now ends that countdown first, so a change from Drive to another mode takes 10 to 20 seconds longer. |
 | Restart of Home Assistant, or reload of the integration | Only Drive starts again (at 0 W). Any other mode stays as the battery has it, and nothing is sent. |
 | Operating mode select | Shows *unknown* when the battery is in Passive and Drive is not active. |
-| `set_passive_mode` | Still available. A later version of this fork will remove it: use `set_drive_power` for new automations. |
+| `set_passive_mode` | Removed in 1.3.3b6.post5: use [`set_drive_power`](#drive-power). It has no duration: to end the charge or discharge, select another mode. |
 | Readings | A corrupted capacity (for example 536,908 kWh) or CT power is replaced by the last good value. |
 | Marstek System energy totals | Unknown while a battery does not report its counter. The total no longer drops and comes back, which the Energy dashboard counts as new energy. |
 | No fixed IP address (broadcast) | The integration no longer takes its own request for the answer of the battery. |
@@ -170,13 +170,13 @@ How the setpoint is sent (`ES.SetMode` Passive, on the high-priority queue that 
 - **at once** when it moves by **30 W or more** from the value last accepted (or being sent); smaller changes wait for the refresh, so a little export or import is accepted;
 - **refreshed**: the exact current setpoint is re-sent at most **60 s** after the last accepted command;
 - **`cd_time` = 300 s** on every command: if Home Assistant stops, the battery leaves Passive on its own within 5 minutes;
-- **Passive kept up**: if polling reads any other mode while the select is on Drive (the battery was seen to drop back to Manual on its own), Passive is re-sent at once. Leaving Drive is therefore only possible from Home Assistant (the select, a mode button or `set_passive_mode`); a mode change made in the Marstek app is overwritten. This relies on `ES.GetMode` polling (medium tier, option *Poll operating mode*): with polling disabled the mode is not checked.
+- **Passive kept up**: if polling reads any other mode while the select is on Drive (the battery was seen to drop back to Manual on its own), Passive is re-sent at once. Leaving Drive is therefore only possible from Home Assistant (the select or a mode button); a mode change made in the Marstek app is overwritten. This relies on `ES.GetMode` polling (medium tier, option *Poll operating mode*): with polling disabled the mode is not checked.
 
 To enter Drive at a power in one step, use the [`set_drive_power`](#drive-power) action.
 
-Leaving Drive takes 10 to 20 seconds: the integration first replaces the 300 s countdown with a short one at 0 W, lets it run out, and sends at most one command every 5 seconds. The battery stops with the first command. Without this, the battery drops to Passive at 0 W when the old countdown ends, whatever mode it is in. If the battery does not confirm this step, the mode change fails with an error. A later Drive command, mode change or `set_passive_mode` cancels a mode change that still waits or retries, and the older one then fails with an error. The schedule actions do not cancel anything.
+Leaving Drive takes 10 to 20 seconds: the integration first replaces the 300 s countdown with a short one at 0 W, lets it run out, and sends at most one command every 5 seconds. The battery stops with the first command. Without this, the battery drops to Passive at 0 W when the old countdown ends, whatever mode it is in. If the battery does not confirm this step, the mode change fails with an error. A later Drive command or mode change cancels a mode change that still waits or retries, and the older one then fails with an error. The schedule actions do not cancel anything.
 
-Setpoint resets: entering Drive from the select, and a restart of Home Assistant or a reload of the integration in Drive, reset the setpoint to **0 W**; Drive then waits for new setpoints. The `set_passive_mode` service ends Drive on that battery and sends one Passive command with its own power and duration.
+Setpoint resets: entering Drive from the select, and a restart of Home Assistant or a reload of the integration in Drive, reset the setpoint to **0 W**; Drive then waits for new setpoints.
 
 **Power limits.** The number's range comes from the battery model, and can be changed per battery in *Settings → Devices & services → Marstek Local API → Configure → Drive mode power limits*. Model defaults (charge / discharge); only the Venus A values are confirmed, the others are **not verified against Marstek datasheets**:
 
@@ -224,7 +224,7 @@ Each battery also exposes three button entities for quick mode switching:
 
 Pressing a mode button also leaves Drive.
 
-The `sensor.marstek_operating_mode` displays the current active mode (Auto, AI, Manual, Passive, or UPS). **Passive mode** is what the Drive option uses; it can also be set with the `set_passive_mode` service (see Services section below).
+The `sensor.marstek_operating_mode` displays the current active mode (Auto, AI, Manual, Passive, or UPS). **Passive mode** is what the Drive option uses.
 
 ---
 
@@ -344,61 +344,6 @@ action: marstek_local_api.set_drive_power
 data:
   device_id: "1234567890abcdef1234567890abcdef"
   power: -1000  # Charge at 1000 W until another power or mode is set
-```
-
-### Passive Mode Control
-
-> A later version of this fork will remove `set_passive_mode`. Use `set_drive_power` for new automations.
-
-> The countdown goes on after a change to another mode. When `duration` ends, the battery drops to Passive at 0 W, whatever mode it is in. Before you select another mode, send `power: 0` with `duration: 3` and wait 5 seconds.
-
-The `marstek_local_api.set_passive_mode` service enables **Passive mode** for direct power control. Passive mode allows you to charge or discharge the selected battery at a specific power level for a defined duration.
-
-**Important:** Power values use signed integers:
-- **Negative values** = Charging (e.g., `-2000` means charge at 2000W)
-- **Positive values** = Discharging (e.g., `1500` means discharge at 1500W)
-
-#### Service Parameters
-
-| Parameter | Required | Type | Range | Description |
-| --- | --- | --- | --- | --- |
-| `device_id` | Yes | string | - | Battery to control. The integration communicates with the selected device directly. |
-| `power` | Yes | integer | -10000 to 10000 | Power in watts (negative = charge, positive = discharge) |
-| `duration` | Yes | integer | 1 to 86400 | Duration in seconds (max 24 hours) |
-
-#### Examples
-
-**Charge at 2000W for 1 hour:**
-```yaml
-service: marstek_local_api.set_passive_mode
-data:
-  device_id: "1234567890abcdef1234567890abcdef"
-  power: -2000  # Negative = charging
-  duration: 3600  # 1 hour in seconds
-```
-
-**Discharge at 1500W for 30 minutes:**
-```yaml
-service: marstek_local_api.set_passive_mode
-data:
-  device_id: "1234567890abcdef1234567890abcdef"
-  power: 1500  # Positive = discharging
-  duration: 1800  # 30 minutes in seconds
-```
-
-**Use in an automation (charge during cheap electricity hours):**
-```yaml
-automation:
-  - alias: "Charge battery during off-peak hours"
-    trigger:
-      - platform: time
-        at: "02:00:00"
-    action:
-      - service: marstek_local_api.set_passive_mode
-        data:
-          device_id: "1234567890abcdef1234567890abcdef"
-          power: -3000  # Charge at 3000W
-          duration: 14400  # 4 hours
 ```
 
 ---

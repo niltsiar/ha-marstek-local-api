@@ -222,7 +222,7 @@ async def test_set_drive_power_action(hass, config_entry, mock_api):
 
 
 @pytest.mark.asyncio
-async def test_set_passive_mode_beats_a_mode_that_still_retries(hass, config_entry, mock_api):
+async def test_set_drive_power_beats_a_mode_that_still_retries(hass, config_entry, mock_api):
     """The battery refuses Auto once; the later action must not lose to the retry."""
     accepted = []
 
@@ -242,13 +242,14 @@ async def test_set_passive_mode_beats_a_mode_that_still_retries(hass, config_ent
         while not mock_api.set_es_mode.await_count:
             await asyncio.sleep(0)
         await hass.services.async_call(
-            DOMAIN, "set_passive_mode",
-            {"device_id": device.id, "power": 0, "duration": 300}, blocking=True,
+            DOMAIN, "set_drive_power", {"device_id": device.id, "power": 0}, blocking=True
         )
         with pytest.raises(HomeAssistantError, match="newer command"):
             await older
 
     assert accepted == ["Passive"]
+
+    await _select(hass, "Auto")
 
 
 @pytest.mark.asyncio
